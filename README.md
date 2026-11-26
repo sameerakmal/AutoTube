@@ -1,0 +1,192 @@
+# AutoTube AI
+
+AutoTube AI is a single-channel platform for researching, producing, and publishing YouTube Shorts with human approval. The current backend takes a topic through research, script evaluation, narration, and a verified vertical video using persistent checkpoints.
+
+## Local setup
+
+Use Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The project selects Python 3.12 by default.
+
+From the repository root, create the local environment file.
+
+```sh
+cp .env.example .env
+cd backend
+uv sync --locked
+uv run python -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Set `AUTOTUBE_ADMIN_TOKEN` in the root `.env` to the generated value. This enables the settings API. System probes work without a token.
+
+```sh
+uv run alembic upgrade head
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open [Swagger UI](http://127.0.0.1:8000/docs) to try the settings endpoints. Use **Authorize** and paste the token without the `Bearer` prefix. For a checkout that already has `backend/.venv`, the same commands can use `.venv/bin/alembic` and `.venv/bin/uvicorn` directly from `backend/`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/v1/health` | Reports API liveness. |
+| `GET /api/v1/readiness` | Reports whether the database has the current schema and usable channel settings. Returns `503` when unavailable. |
+| `GET /api/v1/settings` | Returns the current channel settings. Requires a bearer token. |
+| `PATCH /api/v1/settings` | Validates and updates supplied fields. Requires a bearer token. Returns `409` if a simultaneous edit won the update. |
+
+For example, submit `{"niche": "Space education", "publishing_time": "08:00"}` in Swagger UI. The SQLite database is stored at `backend/autotube.db` by default.
+
+## Run the research workflow
+
+From `backend/`, apply the migrations and run the offline demo.
+
+```sh
+uv run alembic upgrade head
+uv run python -m autotube run --dry-run
+```
+
+The CLI reports the run ID on stderr and writes the result as JSON on stdout. The demo uses synthetic sources and model responses for a Moon-themed script. It deliberately starts with an unsupported hook so the critic can route it through one revision. It runs without API credentials or an API server.
+
+Use the run ID to reopen the result or continue an interrupted or quota-paused run.
+
+```sh
+uv run python -m autotube inspect RUN_ID
+uv run python -m autotube resume RUN_ID
+```
+
+The research CLI uses a filesystem lock and is verified on macOS. Keep the application database and `backend/research-checkpoints.db` together to preserve run history and checkpoints. Use `AUTOTUBE_RESEARCH_CHECKPOINT_PATH` to set an alternate checkpoint file. The CLI returns exit code `2` on a quota pause.
+
+### Optional live research
+
+1. Configure a free-tier model provider in the root `.env`. For Groq, set `AUTOTUBE_GROQ_API_KEY` and confirm the key's organization is on the Free plan before setting `AUTOTUBE_GROQ_FREE_TIER_CONFIRMED=true`. AutoTube uses `openai/gpt-oss-120b`. For Gemini, set `AUTOTUBE_GEMINI_API_KEY`, confirm the project and model quota in AI Studio with billing disabled, and set `AUTOTUBE_GEMINI_FREE_TIER_CONFIRMED=true`. AutoTube uses `gemini-3.1-flash-lite`. [Groq organization limits](https://console.groq.com/settings/limits) · [Groq rate-limit documentation](https://console.groq.com/docs/rate-limits) · [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+2. Set `AUTOTUBE_LLM_PRIMARY_PROVIDER=groq` and `AUTOTUBE_LLM_FALLBACK_PROVIDER=gemini` to prefer Groq. Use `gemini` as the primary to reverse that order and `none` as the fallback to use one provider. Defaults are `gemini` and `none`; each selected provider must have a key and its free tier confirmed.
+3. Set `niche`, a positive `daily_api_request_limit`, and at least one approved feed in channel settings. The supported feeds are `https://www.nasa.gov/feed/` and `https://science.nasa.gov/feed/`. A space or Earth-science niche fits the available sources. [NASA RSS feeds](https://www.nasa.gov/rss-feeds/)
+4. From `backend/`, run `uv run alembic upgrade head`, then `uv run python -m autotube run --live`. For a saved run, use `uv run python -m autotube resume RUN_ID`. Switching providers keeps the run ID, research settings, and LangGraph checkpoints. Only approved source material and workflow context go to the configured providers. [Gemini API terms](https://ai.google.dev/gemini-api/terms) · [Groq terms](https://groq.com/terms-of-use/)
+
+Both adapters send structured-output schemas and validate every result with the same Pydantic models. Transport errors and server errors get bounded exponential backoff. A rate limit or repeated provider failure opens an in-process cooldown and AutoTube tries the configured fallback. When no provider is ready, the run pauses and can resume from its checkpoint. The shared UTC daily cap counts every attempt, including retries and switches. The app records requests and available input and output tokens separately by model. Provider quotas apply independently of AutoTube's cap.
+
+## Generate a video
+
+Install FFmpeg and FFprobe with `libx264` encoding and the `ass` filter. Put them on your path or configure `AUTOTUBE_FFMPEG` and `AUTOTUBE_FFPROBE`. AutoTube also detects the local executables under `.tools/media-env/bin/`.
+
+From the repository root, download the Kokoro v1.0 ONNX model and voices once. The two files total about 354 MB. The inference package includes its eSpeak loader. [Kokoro model and license](https://huggingface.co/hexgrad/Kokoro-82M) · [Kokoro ONNX release files](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0)
+
+```sh
+mkdir -p .tools/kokoro
+curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx -o .tools/kokoro/kokoro-v1.0.onnx
+curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin -o .tools/kokoro/voices-v1.0.bin
+cd backend
+uv sync --locked --extra media
+uv run --extra media alembic upgrade head
+uv run --extra media python -m autotube demo --music
+```
+
+The demo uses fixture research, locally rendered lunar diagrams, and real Kokoro narration with `af_heart`. The optional `--music` flag adds AutoTube’s original score. Once the dependencies and weights are present, this command runs locally without API credentials or recurring service costs. It writes `autotube.mp4`, timed `captions.srt`, `credits.txt`, `licenses.json`, and `quality.json` under `output/videos/<video-run-id>/`. The demo’s lunar texture comes from NASA SVS. [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720/) · [NASA media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+
+Render or resume a specific run from `backend/`.
+
+```sh
+uv run --extra media python -m autotube video RESEARCH_RUN_ID --voice am_michael --speed 1.05
+uv run --extra media python -m autotube video-inspect VIDEO_RUN_ID
+uv run --extra media python -m autotube video-resume VIDEO_RUN_ID
+uv run python -m autotube video-rerender SOURCE_VIDEO_RUN_ID
+```
+
+`video` accepts a completed research run that passed the script critic. `video-rerender` creates a fresh video run with the source run’s evaluated script, copied narration and caption files, and a new visual plan. Both use the 1080 × 1920, 30 FPS H.264/AAC profile. The configured duration interval governs the measured narration and encoded video. The `minimal` and `compact` caption styles use smaller text. Keep `backend/video-checkpoints.db`, the application database, and the original output directory together when resuming runs.
+
+### Generated visuals for live Shorts
+
+Configure `AUTOTUBE_CLOUDFLARE_ACCOUNT_ID` and a scoped `AUTOTUBE_CLOUDFLARE_API_TOKEN` in the ignored `.env`. Verify the account is on Workers Free before setting `AUTOTUBE_CLOUDFLARE_WORKERS_FREE_CONFIRMED=true`. Workers Free supplies 10,000 Neurons per UTC day. AutoTube reserves against a 9,000-Neuron ceiling and sends requests directly to Workers AI using the fixed FLUX.2 Klein 4B model. [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [FLUX.2 Klein 4B](https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/)
+
+Set a positive `daily_api_request_limit` through `PATCH /api/v1/settings` and configure the free-tier LLM credentials from `.env.example`. For visual direction, Groq takes priority and Gemini provides fallback. The visual plan specifies five to eight shots, their narration segments, topic-specific prompts, camera motion, and transitions. Every prompt uses the same lighting, palette, and composition guidelines. Scientific visuals use supported details and stylized illustrations of speculative scenes.
+
+The 720 × 1280 images fill the 1080 × 1920 frame using eased motion, cuts, and short dissolves timed from narration samples. Original Pillow illustrations fill missing shots when the director or Cloudflare is unavailable, the budget is exhausted, or generated output fails validation. Stock catalogs are off by default. Local MFLUX remains an offline experiment.
+
+The SQLite ledger defaults to `backend/cloudflare-usage.db`. Share this file across databases and run configurations that use the same account. It admits one new Cloudflare-funded video run per account per UTC day, with up to eight first attempts and four additional attempts per run. Each request reserves 200 Neurons before transmission and settles against the `cf-ai-neurons` header when available. Uncertain requests retain their reservation. A missing header on an HTTP 200 response stops new Cloudflare requests for that UTC day. The ledger covers AutoTube's requests. Other uses of the same Cloudflare account consume its shared Workers Free quota.
+
+Plans are saved in the run folder. Generated portraits are validated and cached by model, dimensions, and prompt under `output/videos/.image-cache/`. Keep that cache and the ledger with your checkpoints to recover interrupted runs. `licenses.json` records image provenance and shot motion. Review scientific illustrations alongside the narration and captions before approving a video.
+
+### Legacy catalog media
+
+Set `AUTOTUBE_STOCK_MEDIA_ENABLED=true` to select the legacy catalog pipeline. Use the command below from `backend/` to test it with the fixture script and local Kokoro narration.
+
+```sh
+uv run --extra media python -m autotube demo --live-media
+```
+
+- **Wikimedia Commons** supplies images and supported video files across topics. AutoTube checks each file's Commons metadata for a consistent public-domain, CC0, or CC BY record and a named creator. It skips files with flagged restrictions and licenses with noncommercial, no-derivatives, or share-alike terms. [Commons Imageinfo API](https://www.mediawiki.org/wiki/API:Imageinfo)
+- **NASA Image and Video Library** joins the search for space and Earth-science scenes. NASA hosts third-party assets as well as its own work. AutoTube accepts individually reviewed items with recorded evidence or items with explicit NASA attribution and public-domain or U.S. government-work wording. It skips items with ambiguous ownership or flagged restrictions. [NASA Library API](https://images.nasa.gov/docs/images.nasa.gov_api_docs.pdf) · [NASA media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+- **Openverse** is optional and uses anonymous image search when `AUTOTUBE_OPENVERSE_ENABLED=true`. AutoTube follows eligible Wikimedia results back to the Commons API and uses the current origin metadata to verify rights. [Openverse API](https://api.openverse.org/v1/)
+- **Pexels and Pixabay** are optional footage sources. Set `AUTOTUBE_PEXELS_API_KEY` to include Pexels and set `AUTOTUBE_PIXABAY_API_KEY` plus `--pixabay` on the live `video` command to include Pixabay. Review any depicted brands, people, and property before publication. [Pexels API and terms](https://www.pexels.com/api/documentation/) · [Pixabay API and terms](https://pixabay.com/api/docs/)
+
+The selector uses scene keywords and topic to choose which catalogs to search. It scores relevance and framing and prefers video for explicit motion cues. Downloads are limited to each provider's approved hosts and validated before rendering. Search responses and validated files are reused for 24 hours under `output/videos/.search-cache/`. Rate limits trigger a provider cooldown based on `Retry-After` when supplied and selection continues with the available providers. A missed scene gets original Pillow artwork with FFmpeg pan, zoom, and transitions. Stills preserve their aspect ratio when framed for vertical output.
+
+`licenses.json` records the source page, media URL, creator, license, evidence, retrieval time, and edits for each live asset. `credits.txt` has human-readable attribution. Review the selected assets and credits in context before publishing, including any rights that the catalog cannot establish.
+
+### Other optional media settings
+
+- To enable optional Edge fallback, install with `uv sync --locked --extra media --extra edge`. Confirm authorization for the intended use under the service’s applicable terms, set `AUTOTUBE_EDGE_TTS_TERMS_CONFIRMED=true` and a voice in `AUTOTUBE_EDGE_TTS_VOICE`, and invoke `uv run --extra media --extra edge python -m autotube video RESEARCH_RUN_ID --edge-fallback`. Kokoro remains the primary voice. [Edge TTS client](https://github.com/rany2/edge-tts)
+- To use a local track you have rights to synchronize, pass `--music-manifest path/to/track.json`. AutoTube accepts declared CC0 or CC BY 4.0 tracks and records how it edits and mixes them. The track path may be relative to the manifest. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+```json
+{
+  "path": "track.wav",
+  "credit": {
+    "provider": "local",
+    "asset_id": "ambient-track",
+    "creator": "Artist name",
+    "source_url": "https://example.org/track",
+    "license_name": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/"
+  }
+}
+```
+
+Live media catalog lookups, Edge requests, and LLM calls share the UTC daily API request limit. Cloudflare generation uses the separate Neuron ledger. After the shared API limit is reached, media selection can still use its cache and original visuals.
+
+## YouTube integration
+
+AutoTube keeps live uploads disabled until you enable them for an authorized run. Private is the default. You can preview the video and review its metadata locally before connecting a Google account.
+
+### Google Cloud Console setup
+
+1. Create or select a Google Cloud project you control. In **APIs & Services → Library**, enable **YouTube Data API v3**. OAuth handles the upload authorization. [YouTube Data API authorization setup](https://developers.google.com/youtube/data/guides/authentication)
+2. Open **Google Auth Platform → Branding** and complete the application registration and support contact information. In **Audience**, use **External → Testing** for development and add the Google Account that owns or manages the intended YouTube channel under **Test users**. Google also provides **Personal** mode for a new project used exclusively by the Google Account that created it. Choose the audience that matches your use. [Google Auth Platform audience options](https://support.google.com/cloud/answer/15549945)
+3. In **Google Auth Platform → Data Access**, configure `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly`. AutoTube uses upload permission to send the approved video and read-only permission to identify the channel and reconcile its uploads. [Upload authorization scopes](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert)
+4. Open **Google Auth Platform → Clients → Create client**. Choose **Web application**. Under **Authorized redirect URIs**, add exactly `http://localhost:8000/api/v1/youtube/callback`. For a hosted instance, register the exact HTTPS callback and configure the same URI in AutoTube. [Google OAuth client setup and redirect rules](https://support.google.com/cloud/answer/15549257)
+5. From `backend/`, run `uv sync --locked --extra media` and generate the local encryption key. Save the OAuth client ID, OAuth client secret, and generated key in the repository-root `.env` as `AUTOTUBE_YOUTUBE_CLIENT_ID`, `AUTOTUBE_YOUTUBE_CLIENT_SECRET`, and `AUTOTUBE_YOUTUBE_TOKEN_KEY`. Use the same encryption key when restarting. Set `AUTOTUBE_YOUTUBE_CHANNEL_ID` to pin the connection to a specific channel. Keep this key, the OAuth secret, and Google’s downloaded credentials out of version control and chat.
+
+```sh
+uv run --extra media python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+uv run --extra media alembic upgrade head
+uv run --extra media uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open [the local API docs](http://localhost:8000/docs) and authorize Swagger with your AutoTube admin token. Read `GET /api/v1/youtube/privacy`, then execute `GET /api/v1/youtube/auth` with `accept_youtube_terms=true`. Open the returned `authorization_url` in the same browser. The callback checks the browser cookie, a one-time state value, and the PKCE verifier. Use `GET /api/v1/youtube/status` to confirm the channel ID. `POST /api/v1/youtube/disconnect` removes local OAuth credentials and cached provider receipts. It attempts Google revocation and reports whether Google confirmed it. [Manage Google account permissions](https://myaccount.google.com/permissions)
+
+### Review and private upload
+
+1. List existing renders with `GET /api/v1/videos`. Preview a verified MP4 with `GET /api/v1/videos/{video_id}/preview`, using the administrator token. The endpoint supports byte ranges. The local MP4 is also available in its production folder.
+2. Use `POST /api/v1/videos/{video_id}/metadata` to create the draft and enter the LangGraph approval checkpoint. Configured live research uses Gemini for the title, description, and hashtags. Offline and unconfigured runs use a labeled local template. The description preview includes real research references where available, asset credits, and a production disclosure.
+3. Use `PATCH /api/v1/videos/{video_id}/metadata` with the current `revision` to edit the draft. Set `made_for_kids` and `contains_synthetic_media` after reviewing the actual video. Use `POST /api/v1/videos/{video_id}/approve` or `/reject` with the resulting revision. Edits to an approved draft require a new approval. [YouTube altered or synthetic content guidance](https://support.google.com/youtube/answer/14328491)
+4. For an explicitly authorized private upload, keep the draft private with `publish_at` empty and leave `AUTOTUBE_YOUTUBE_NONPRIVATE_ENABLED=false`. Enable `AUTOTUBE_YOUTUBE_UPLOADS_ENABLED=true` locally and restart the API. Call `POST /api/v1/videos/{video_id}/publish` with the approved revision, exact connected `channel_id`, `confirm_upload=true`, and `certify_community_guidelines=true`. The response queues the transfer. Poll the video record for the YouTube video ID, observed visibility, and history. Verify the resulting video and visibility in YouTube Studio. [YouTube Community Guidelines](https://www.youtube.com/howyoutubeworks/policies/community-guidelines/)
+5. To resume after an interruption or a quota pause, repeat the same authorized publish request when the connection or quota is available. If the final transfer may have succeeded, AutoTube checks the owner’s uploads for a unique marker and holds the reservation while the result is unknown. Keep the original database and MP4. [YouTube resumable upload protocol](https://developers.google.com/youtube/data/guides/using_resumable_upload_protocol)
+
+Non-private publishing needs `AUTOTUBE_YOUTUBE_NONPRIVATE_ENABLED=true`. Public publishing and scheduled releases also require `confirm_public=true` on the publish request. Schedules must be in the future, with private visibility, for a video that has never been published. AutoTube requires at least five minutes of lead time before sending upload bytes. [YouTube video status and scheduling](https://developers.google.com/youtube/data/reference/rest/v3/videos#status.publishAt)
+
+### Live verification and policy
+
+- **OAuth testing.** External projects in Testing can authorize only listed test users, up to 100. For the YouTube scopes used here, test grants and their refresh tokens expire after seven days. Reconnect after expiration. Broader deployment may require OAuth verification for the project and scopes. [Google Auth Platform audience and testing](https://support.google.com/cloud/answer/15549945)
+- **YouTube audits.** YouTube reversed its previous audit-linked private-only upload restriction on November 2, 2026. The current default quota is shown in Cloud Console, and additional quota requires an API compliance audit. AutoTube explicitly sends the chosen visibility and defaults to private regardless of the provider. [YouTube API revision history](https://developers.google.com/youtube/data/revision_history) · [Quota and compliance audits](https://developers.google.com/youtube/data/guides/quota_and_compliance_audits)
+- **Deployment.** The current API is for a single local operator. Keep the application database, YouTube checkpoint database, and token key together. Redact callback query strings in any reverse proxy. A sustained deployment needs the provider’s periodic grant and stored-data refresh or deletion lifecycle. [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies)
+- **Pending live checks.** The pinned YouTube channel was verified using the live OAuth connection. The approved Mars render is staged as private draft revision 3 and awaits explicit authorization for the private upload test. Live LLMs require free-tier confirmation. [Project status](PROJECT_STATUS.md#phase-45--private-upload-verification)
+
+## Verification
+
+Run the tests from `backend/`.
+
+```sh
+uv run pytest -q
+uv run alembic check
+```
+
+The test suite creates its own temporary SQLite databases. Run `alembic upgrade head` against the configured database before running `alembic check`.
+
+See [architecture](docs/architecture.md) for module boundaries and [project status](PROJECT_STATUS.md) for acceptance results and remaining phases.

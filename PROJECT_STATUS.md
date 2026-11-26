@@ -1,0 +1,109 @@
+# Project status
+
+## Phase 1 · Backend foundation
+
+Complete. The backend provides migrated SQLite storage, versioned system and settings endpoints, administrator authentication, and typed workflow state. The original foundation suite passed 21 tests. PostgreSQL migration SQL compiles. A live PostgreSQL deployment is pending verification.
+
+## Phase 2 · Research and script generation
+
+| Deliverable | Acceptance |
+| --- | --- |
+| Topic research and ranking | The graph records candidate scores and selection reasons, excludes restricted and duplicate titles, and uses publication dates where available. |
+| Evidence collection | Approved RSS summaries supply source URLs and text. The graph verifies each excerpt against its source and expands the evidence search when needed. |
+| Script and evaluation | Each draft records its narration, scene keywords, evidence, estimated duration, and critic result. The graph revises weak drafts or gathers more evidence within a shared cap of three revisions. |
+| Checkpoints and budget | SQLite checkpoints persist between CLI invocations. A durable database counter enforces the configured daily request cap. Tests verified pausing at quota and resuming from the failed stage. |
+| Live providers | The Gemini and RSS adapters are implemented and exercised through mocked HTTP. A live run is pending an authorized free-tier key and source configuration. |
+
+### Verification
+
+- The backend suite passed 40 tests on Python 3.12.16, including migration of an existing Phase 1 database, topic filters, invalid outputs, evidence and critic routing, request accounting, and recovery from a quota pause.
+- The CLI dry run rejected the first fixture draft, accepted a revised script with an estimated duration of 40.4 seconds, and reopened the same result in a separate process.
+- Alembic found no differences between the migrated SQLite schema and the models.
+
+### Setup and scope
+
+Run `uv run alembic upgrade head` and `uv run python -m autotube run --dry-run` from `backend/`. [Setup and live provider configuration](README.md#run-the-research-workflow)
+
+Phase 2 uses two NASA RSS feeds as its live research sources. It collects their summaries, so some topics may lack enough evidence or independent corroboration. Topic duplication is based on normalized and similar titles in recent live history. Semantic fact-checking is model-assisted, and estimated duration will need to be confirmed against narration. Historical performance will enter topic ranking after analytics exists.
+
+## Phase 3 · Media and video generation
+
+| Deliverable | Acceptance |
+| --- | --- |
+| Stock footage and rights | The selector supports keyless NASA and Commons media and optional Openverse discovery. Pexels and Pixabay remain optional footage sources. Each export records the selected assets and their rights evidence. |
+| Narration and captions | The offline video used local Kokoro-82M with `af_heart`. Caption cues use the sample positions of the rendered phrases. Animated captions are burned in and an SRT sidecar is included. |
+| Vertical video | The demo exported 1080 × 1920 at 30 FPS, H.264 video and AAC audio. Its four animated lunar illustrations include credited NASA texture, crossfades, and an original music bed. |
+| Quality checks and recovery | FFprobe verified streams and duration. FFmpeg decoded the complete file and checked for sustained black frames. Audio analysis checked level, silence, and alignment. The graph recovered from a real duration mismatch. Tests also exercised missing assets, narration failure, render failure, quota, and checkpoint resume. |
+
+### Verified demo
+
+[Review the generated MP4](output/videos/df9ecf96-2c16-415d-b00c-6a00497ea44a/autotube.mp4) · [Quality metrics](output/videos/df9ecf96-2c16-415d-b00c-6a00497ea44a/quality.json) · [Asset licensing](output/videos/df9ecf96-2c16-415d-b00c-6a00497ea44a/licenses.json)
+
+- FFprobe measured 30.633 seconds and 919 video frames. Deterministic QA found no sustained black frames or clipped peaks. Audio peak and RMS measured −1.79 and −20.22 dBFS. Four representative frames were reviewed for caption placement, framing, and legibility.
+- The 14 ASS/SRT cues differed from their measured sample positions by at most 5 ms. Waveform comparison detected no shift in the muxed narration at the cue starts.
+- Kokoro’s first read measured 27.175 seconds against a 30-second minimum. The graph routed back to narration and gently time-stretched the recorded phrases with pitch preserved. The updated audio measured 30.602 seconds and the graph recalculated the cues.
+- Local benchmark on Apple Silicon with Python 3.12.16, Kokoro ONNX on CPU, and FFmpeg 9.1. Isolated Kokoro narration took 6.90 seconds. Narration plus retiming in the complete run took 7.40 seconds. FFmpeg rendered the 919-frame export in 10.32 seconds, about 89 frames per second. QA took 0.52 seconds. These are single-run measurements on this machine. GitHub Actions CPU benchmarking remains pending.
+- The backend suite passed 53 tests. The locked media environment resolved offline, and Alembic found no schema differences.
+
+### Setup and pending verification
+
+[Render commands and optional provider setup](README.md#generate-a-video)
+
+The demo runs locally after a one-time model download. The configured Gemini key still needs free-tier confirmation before live generation. Pexels and Pixabay were tested with mocked responses. Edge remains opt-in.
+
+## Phase 4 · YouTube integration
+
+| Deliverable | Acceptance |
+| --- | --- |
+| OAuth and token handling | The local channel connection uses browser-bound one-time state, PKCE, scoped OAuth grants, and encrypted access and refresh tokens. Tests exercise grant expiration, a 401 during upload, revocation, and disconnect. |
+| Metadata and approval | The API previews the verified MP4, generates and edits metadata, includes references and media credits, and records audience and synthetic-content decisions. A LangGraph interrupt persists the approval request and resumes only when the operator approves or rejects it. |
+| Upload and recovery | Tests exercise resumable transfer, offset recovery after reopening the app, quota pauses, private defaults, explicit public and scheduling permission, and persistence of observed receipts and upload history. |
+| Duplicate prevention | The upload reservation binds the authorized channel to the approved MP4 hash. The recovery path reconciles uncertain final transfers against a unique marker. A missing match keeps the upload reserved without a second insert. |
+
+### Verification
+
+- All 71 backend tests passed on Python 3.12.16, including 18 YouTube cases. Alembic upgraded the local database to `0004_youtube` and reported no schema drift.
+- Mocked Google tests verified OAuth and upload behavior. The interrupted transfer resumed at byte 262,144 without requesting a second upload session. In the ambiguous-final test, a later playlist match recovered the video ID without another insert.
+- A fresh Phase 4 database produced a 30.633-second H.264/AAC video through the existing offline CLI. Its range preview, metadata preparation, and approval checkpoint were exercised through the API while live uploads stayed disabled.
+- [Google Cloud Console setup and private test procedure](README.md#youtube-integration)
+
+### Pending live verification
+
+The Google Web application client, matching callback, pinned channel, and encryption key are configured locally. A real private upload still requires Google account consent and explicit approval of the specific draft. Sustained deployment will require the YouTube data retention and grant-review lifecycle.
+
+## Phase 4.5 · Keyless media and publishing readiness
+
+- Live API checks retrieved and validated a NASA image, a Commons image and WebM video, and an Openverse image verified against its Commons record. Pexels and Pixabay were unavailable for live checks. The integration used no stock credentials, local Kokoro narration, and no paid media service.
+- The first live render exposed full-range JPEG output and a blank NASA image. The renderer now enforces the limited-range export profile, and still-image validation rejects assets with insufficient visible detail. Media selection continues with cached cleared assets and original illustrations during provider cooldowns.
+- The completed 30.633-second Short uses a NASA still, a Commons still, an Openverse-discovered CC BY 2.0 still, and an original animated closing scene. FFmpeg decoded the full 1080 × 1920, 30 FPS export, and QA recorded 14 captions, at most 5 ms of caption drift, and no issues. Four frames were reviewed for framing and legibility. [Video](output/videos/eceabfdc-8c33-4ef8-b261-6da822d44d34/autotube.mp4) · [Licenses](output/videos/eceabfdc-8c33-4ef8-b261-6da822d44d34/licenses.json) · [QA](output/videos/eceabfdc-8c33-4ef8-b261-6da822d44d34/quality.json)
+- The full backend regression suite passed 80 tests. Alembic found no schema drift.
+- The Phase 4.5 API check verified the local OAuth configuration and encryption key, returned an HTTP 206 range preview, and staged this export as a private draft with the media credits included. The verification database and checkpoints are under `output/media-verification/`. Live uploads are disabled. Google browser consent and approval of this draft are pending.
+- On 26 November 2026, the configured Gemini key returned HTTP 200 for the `gemini-3.1-flash-lite` metadata endpoint in 0.62 seconds. This used one metadata request and zero generation requests.
+- The operator confirmed that billing is disabled for `gen-lang-client-0692326278` and that Gemini 3.1 Flash-Lite has 15 RPM, 250,000 TPM, and 500 RPD on the Free tier. The key copied from that project matched the local configuration. The local free-tier confirmation is set. The isolated live run uses a 60-request shared daily budget and caps Gemini at 12 requests per minute.
+- Live run `18fc0e8c-79e4-4b65-b79d-7aca51ad0ab7` fetched both NASA feeds and selected “What would you eat on Mars?” It paused at evidence collection after the provider retries. The 15 workflow generation attempts and one diagnostic produced 12 HTTP 503 responses, three read timeouts, and one HTTP 200. Peak observed use was six requests in a rolling minute. Gemini reported 2,150 input and 537 output tokens for the successful response. Network time was 140.31 seconds across Gemini calls. The audit window was 668.82 seconds including cooldowns. [Latest checkpoint export](output/phase-4-5-live/research-evidence-resume.json) · [Request audit](output/phase-4-5-live/api-requests.jsonl)
+- Fact verification, script generation, critic evaluation, and the live-script render remain pending at that checkpoint. The regression suite passed all 80 tests. Live and non-private uploads remain disabled.
+
+### Phase 4.5 · Groq fallback and live continuation
+
+- The local configuration prefers Groq `openai/gpt-oss-120b` and retains Gemini `gemini-3.1-flash-lite` as fallback. Both use the existing structured output contracts and local validation. Retry exhaustion and rate limits cause provider switches or a resumable pause. Migration `0005_llm_usage` records attempts and reported tokens separately by model, including attempts made before fallback.
+- A live probe on the operator-confirmed Groq Free organization returned HTTP 200 and valid strict JSON in 0.486 seconds, using 113 input and 30 output tokens. Its response headers confirmed 1,000 requests per day and 8,000 tokens per minute. Groq documents 30 requests per minute and 200,000 tokens per day for this model on the Free plan. [Groq rate limits](https://console.groq.com/docs/rate-limits)
+- Groq continued the existing Mars run. The initial feed summary did not satisfy the two-excerpt minimum. The run resumed at the selected topic using the full article from NASA’s public REST API, with previous checkpoints retained. The critic rejected drafts that overstated what had been tested. The research and review requirements stayed in force. [NASA source](https://science.nasa.gov/directorates/smd/nasa-eyes-crop-candidates-for-future-menus/) · [Request audit](output/phase-4-5-live/api-requests.jsonl)
+- An editorial pass narrowed the final script to claims present in the verified excerpts. The live critic scored it 91/100 with no outstanding issues. The research ledger recorded 26 Groq attempts with 38,758 input and 12,928 output tokens and 21 Gemini attempts with 9,247 input and 1,303 output tokens, including the original Gemini run. Two Groq HTTP 429 responses triggered fallback before token-headroom pacing was added. [Completed research](output/phase-4-5-live/research-groq-reviewed.json)
+- The Mars Short passed video QA at 35.733 seconds, 1080 × 1920, and 30 FPS. It used three licensed images and two original animated visuals. Production took 40.63 seconds across its stages and made 13 budgeted catalog requests. Groq used one additional request for the draft metadata, which was edited to keep future Mars meals hypothetical. The isolated daily budget reached 61 requests including metadata. [Mars Short](output/videos/cc0053a3-ad3b-49de-b69f-06292819de64/autotube.mp4) · [Video QA](output/videos/cc0053a3-ad3b-49de-b69f-06292819de64/quality.json) · [Private draft](output/phase-4-5-live/mars-draft.json)
+- All 85 regression tests passed. Alembic found no schema drift. The loopback backend reports ready. After browser consent, the backend verified the connected YouTube channel as `UCYLdAOSTXvjj22zrpT6sWxA`, matching the configured channel. Private draft revision 2 awaits the operator’s disclosure selections and explicit upload approval. Both upload switches are disabled.
+
+## Phase 4.6B · Generated visuals
+
+- Live production uses Groq for visual direction with Gemini fallback, and Cloudflare FLUX.2 Klein 4B for 720 × 1280 portraits. The rendered Short uses full-frame crop, eased camera moves, and cue-aligned cuts and dissolves. Pillow supplies original fallback artwork. Stock media is disabled by default and the local MFLUX experiment is outside the production pipeline.
+- The Mars rerender reused the previously evaluated script and byte-identical narration and captions. Groq planned the five shots. The first Cloudflare response verified the exact portrait size and reported 104.2 Neurons. Five initial images and four editorial refinements consumed 937.8 Neurons. The UTC ledger total was 1,042 Neurons including the earlier 576 × 1024 smoke test. [Neuron receipts](output/phase-4-6b/cloudflare-portrait-usage.json)
+- The 35.733-second 1080 × 1920 video passed H.264/AAC decode and timing QA at 30 FPS. QA measured 13 captions, a maximum 5 ms caption timestamp delta, and zero sustained black frames. [Review video](output/phase-4-6b/mars-review/autotube.mp4) · [Scene frames](output/phase-4-6b/mars-review-frames.jpg) · [QA](output/phase-4-6b/mars-review/quality.json)
+- All 94 backend tests passed, and Alembic detected no schema drift.
+
+The operator approved the visual quality on 26 November 2026. Phase 4.6B is complete.
+
+### Phase 4.5 · Private upload verification complete
+
+- The approved Cloudflare export is staged as private draft revision 3 in the Phase 4.5 live workspace. Its MP4 hash matches the approved review file, and the authenticated preview returned HTTP 206. Revision 2 is superseded. Revision 3 retains the reviewed title, description, hashtags, and NASA reference. Its credits identify the five generated visuals, and the synthetic-content flag is enabled. [Revision 3 draft](output/phase-4-5-live/mars-draft-revision-3.json)
+- The operator authorized one private upload of revision 3 to EpochByte (`UCYLdAOSTXvjj22zrpT6sWxA`) and confirmed the audience and synthetic-content settings. The upload used one resumable insert and transferred all 11,590,129 bytes. YouTube returned video ID `ah0JSK7QJJ0`. [Private video](https://www.youtube.com/watch?v=ah0JSK7QJJ0) · [Upload receipt](output/phase-4-5-live/mars-upload-receipt.json)
+- The owner-authenticated readback on 26 November 2026 confirmed upload status `processed`, processing status `succeeded`, private visibility, and no scheduled release. The saved title, full description, five hashtags, and Education category matched revision 3. YouTube Studio confirmed **Made for kids: No** and **AI use: Yes**. [Verification report](output/phase-4-5-live/mars-upload-verification.json) · [Studio disclosure check](output/phase-4-5-live/mars-studio-disclosure.json)
+- The approval, upload receipt, and `upload_verified` event are recorded in `output/phase-4-5-live/live.db` under publication video ID `eba38247-a298-4a03-a111-d704ccd3cc62`. The upload override applied only to the one-time process. Both upload switches are disabled, all 95 regression tests passed, and Phase 5 remains on hold pending operator confirmation.

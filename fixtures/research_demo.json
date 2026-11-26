@@ -1,0 +1,64 @@
+{
+  "sources": [
+    {
+      "source_id": "demo_moon",
+      "title": "Mock field notes on the Moon",
+      "url": "https://space-demo.example/moon",
+      "text": "The Moon rotates once for each orbit of Earth. The side we see is lit differently throughout the lunar month.",
+      "retrieved_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "source_id": "demo_flashlight",
+      "title": "Mock classroom observations",
+      "url": "https://science-demo.example/moon-light",
+      "text": "Sunlight illuminates half the Moon at any one moment outside an eclipse. The apparent shape changes as we see different portions of that illuminated half.",
+      "retrieved_at": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "topics": {
+    "candidates": [
+      {
+        "title": "Why the Moon changes shape in the sky",
+        "angle": "Use a lamp and a ball to connect lunar phases with viewing geometry",
+        "source_ids": ["demo_moon", "demo_flashlight"],
+        "relevance": 97,
+        "visual_potential": 96,
+        "educational_value": 95
+      },
+      {
+        "title": "Why the same lunar face points towards Earth",
+        "angle": "Explain synchronous rotation",
+        "source_ids": ["demo_moon"],
+        "relevance": 85,
+        "visual_potential": 83,
+        "educational_value": 85
+      }
+    ]
+  },
+  "evidence": {
+    "excerpts": [
+      {"source_id": "demo_moon", "excerpt": "The side we see is lit differently throughout the lunar month."},
+      {"source_id": "demo_flashlight", "excerpt": "Sunlight illuminates half the Moon at any one moment outside an eclipse."},
+      {"source_id": "demo_flashlight", "excerpt": "The apparent shape changes as we see different portions of that illuminated half."}
+    ]
+  },
+  "script": {
+    "hook": {"narration": "See a slim crescent tonight? Try this experiment with a ball and a lamp.", "evidence_ids": []},
+    "scenes": [
+      {
+        "narration": "The lamp plays the Sun. Treat the ball as the Moon and look at it from where you are standing. When there is no eclipse, light from the Sun reaches one hemisphere of the Moon.",
+        "evidence_ids": ["E2"],
+        "visual_keywords": ["moon phases", "moon phase experiment"]
+      },
+      {
+        "narration": "Move the ball to one side. How much of that bright surface can you see now? Over the lunar month, the same near side can look different as more or less of its bright region faces us.",
+        "evidence_ids": ["E1", "E3"],
+        "visual_keywords": ["lamp and ball phase experiment", "crescent moon"]
+      }
+    ],
+    "closing": {
+      "narration": "Next time you see the Moon, imagine where the lamp would be in your experiment.",
+      "evidence_ids": []
+    }
+  }
+}

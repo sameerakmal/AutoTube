@@ -1,0 +1,40 @@
+[project]
+name = "autotube-backend"
+version = "0.1.0"
+description = "Backend for AutoTube AI"
+requires-python = ">=3.11"
+dependencies = [
+    "alembic>=1.14,<2",
+    "cryptography>=44,<50",
+    "fastapi>=0.165,<1",
+    "defusedxml>=0.7,<1",
+    "httpx>=0.28,<1",
+    "langgraph>=1,<2",
+    "langgraph-checkpoint-sqlite>=3,<4",
+    "langsmith>=0.4,<1",
+    "numpy>=1.26,<3",
+    "pillow>=11,<13",
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+    "sqlalchemy>=2.0,<3",
+    "tzdata",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4"]
+media = ["kokoro-onnx>=0.4.9,<0.6"]
+edge = ["edge-tts>=7,<8"]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2,<3",
+    "pytest>=8.3,<10",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

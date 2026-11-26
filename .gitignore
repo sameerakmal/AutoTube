@@ -1,0 +1,15 @@
+.env
+client_secret_*.json
+client_secrets.json
+youtube-token.json
+.tools/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+*.db.lock
+/output/
+

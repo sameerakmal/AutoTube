@@ -1,0 +1,380 @@
+from datetime import UTC
+from hashlib import file_digest
+from os import fstat
+from time import monotonic
+from uuid import UUID, uuid4
+
+import httpx
+from sqlalchemy import Engine, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.agents.provider import utc_now
+from app.core.config import AppConfig
+from app.models.database import YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow
+from app.schemas.settings import Visibility
+from app.schemas.youtube import PublicationStatus, PublishRequest, ReviewDecision, YouTubeMetadata
+from app.services.youtube_oauth import CredentialVault, YouTubeOAuth
+from app.services.youtube_publications import (
+    MIN_SCHEDULE_LEAD, Publications, compose_description, publication_lock, publication_row,
+    require_disclosures, validate_schedule,
+)
+from app.tools.youtube import (
+    CHUNK_BYTES, UPLOAD_API, VIDEO_ID, YOUTUBE_API, UploadResult, YouTubeProblem, check_youtube,
+    interpret_upload, response_json, safe_session_url, send, verified_receipt,
+)
+
+MAX_UPLOAD_SECONDS = 15 * 60
+PLAYLIST_PAGES = 4
+
+
+class YouTubeData:
+    def __init__(self, oauth: YouTubeOAuth, channel_id: str):
+        self.oauth, self.channel_id = oauth, channel_id
+
+    def request(self, method: str, url: str, *, chunk: bool = False, **kwargs) -> httpx.Response:
+        headers = kwargs.pop("headers", {})
+        token = self.oauth.access_token(self.channel_id)
+        response = send(self.oauth.client, method, url, headers={**headers, "Authorization": f"Bearer {token}"}, **kwargs)
+        if response.status_code != 401:
+            return response
+        token = self.oauth.access_token(self.channel_id, force_refresh=True)
+        if chunk:
+            raise YouTubeProblem("youtube_token_refreshed", "Authorization refreshed. Checking the upload offset.", 503, temporary=True)
+        return send(self.oauth.client, method, url, headers={**headers, "Authorization": f"Bearer {token}"}, **kwargs)
+
+    def initialize(self, payload: dict, size: int) -> str:
+        reply = self.request("POST", UPLOAD_API, params={
+            "uploadType": "resumable", "part": "snippet,status",
+        }, headers={
+            "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size),
+        }, json=payload)
+        check_youtube(reply)
+        return safe_session_url(reply.headers.get("location", ""))
+
+    def probe(self, url: str, size: int) -> UploadResult:
+        reply = self.request("PUT", safe_session_url(url), headers={
+            "Content-Length": "0", "Content-Range": f"bytes */{size}",
+        }, content=b"")
+        return interpret_upload(reply, size, self.channel_id)
+
+    def chunk(self, url: str, size: int, start: int, data: bytes) -> UploadResult:
+        reply = self.request("PUT", safe_session_url(url), chunk=True, headers={
+            "Content-Type": "video/mp4", "Content-Length": str(len(data)),
+            "Content-Range": f"bytes {start}-{start + len(data) - 1}/{size}",
+        }, content=data)
+        return interpret_upload(reply, size, self.channel_id)
+
+    def find_marker(self, playlist: str, marker: str) -> UploadResult | None:
+        page: str | None = None
+        seen_pages: set[str] = set()
+        match: UploadResult | None = None
+        for _ in range(PLAYLIST_PAGES):
+            params: dict[str, str | int] = {
+                "part": "contentDetails", "playlistId": playlist, "maxResults": 50,
+                "fields": "nextPageToken,items(contentDetails/videoId)",
+            }
+            if page:
+                params["pageToken"] = page
+            response = self.request("GET", f"{YOUTUBE_API}/playlistItems", params=params)
+            check_youtube(response)
+            body = response_json(response)
+            ids = [
+                details["videoId"] for item in body.get("items", []) if isinstance(item, dict)
+                and isinstance(details := item.get("contentDetails"), dict)
+                and isinstance(details.get("videoId"), str) and VIDEO_ID.fullmatch(details["videoId"])
+            ]
+            if ids:
+                response = self.request("GET", f"{YOUTUBE_API}/videos", params={
+                    "part": "snippet,status", "id": ",".join(ids),
+                    "fields": "items(id,snippet(channelId,tags),status(privacyStatus,publishAt))",
+                })
+                check_youtube(response)
+                for item in response_json(response).get("items", []):
+                    snippet = item.get("snippet") if isinstance(item, dict) else None
+                    if not isinstance(snippet, dict) or snippet.get("channelId") != self.channel_id:
+                        continue
+                    tags = snippet.get("tags")
+                    if not isinstance(tags, list) or marker not in tags:
+                        continue
+                    confirmed = verified_receipt(item, self.channel_id)
+                    if match and match.video_id != confirmed.video_id:
+                        raise YouTubeProblem("youtube_multiple_matches", "The upload marker matches multiple remote videos.")
+                    match = confirmed
+            page = body.get("nextPageToken")
+            if not isinstance(page, str) or not page or page in seen_pages or len(page) > 1024:
+                break
+            seen_pages.add(page)
+        return match
+
+
+def event(session: Session, row: YouTubeUploadRow, action: str, **details) -> None:
+    session.add(YouTubeUploadEventRow(video_id=row.video_id, event=action, details=details))
+
+
+def upload_payload(publication: YouTubePublicationRow, metadata: YouTubeMetadata, marker: str) -> dict:
+    require_disclosures(metadata)
+    tags = [*metadata.hashtags, marker]
+    if len(",".join(tags)) > 500:
+        raise YouTubeProblem("invalid_tags", "The video tags exceed YouTube's combined tag limit.", 422)
+    status = {
+        "privacyStatus": metadata.visibility.value,
+        "selfDeclaredMadeForKids": metadata.made_for_kids,
+        "containsSyntheticMedia": metadata.contains_synthetic_media,
+    }
+    if metadata.publish_at:
+        status["publishAt"] = metadata.publish_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return {
+        "snippet": {
+            "title": metadata.title,
+            "description": compose_description(metadata, publication.references, publication.credits, publication.disclosure),
+            "tags": tags,
+            "categoryId": metadata.category_id,
+        },
+        "status": status,
+    }
+
+
+def mark(publication: YouTubePublicationRow, status: PublicationStatus) -> None:
+    publication.status = status
+    publication.updated_at = utc_now()
+
+
+class YouTubeUploads:
+    def __init__(self, engine: Engine, config: AppConfig, client: httpx.Client):
+        self.engine, self.config, self.client = engine, config, client
+        self.oauth = YouTubeOAuth(engine, config, client)
+        self.publications = Publications(engine, config, client)
+
+    def permit_visibility(self, metadata: YouTubeMetadata, confirm_public: bool) -> None:
+        goes_public = metadata.visibility is Visibility.PUBLIC or metadata.publish_at is not None
+        if (metadata.visibility is not Visibility.PRIVATE or goes_public) and not self.config.youtube_nonprivate_enabled:
+            raise YouTubeProblem("nonprivate_disabled", "Enable non-private YouTube publishing before using this visibility.")
+        if goes_public and not confirm_public:
+            raise YouTubeProblem("public_confirmation_required", "Confirm public visibility explicitly, including scheduled releases.")
+
+    def queue(self, video_id: UUID, request: PublishRequest):
+        if not self.config.youtube_uploads_enabled:
+            raise YouTubeProblem("youtube_uploads_disabled", "Live uploads are disabled. Enable them only for an authorized upload.", 403)
+        CredentialVault(self.config)
+        with publication_lock(self.config), Session(self.engine) as session:
+            publication = publication_row(session, video_id)
+            if publication.status == PublicationStatus.AWAITING_APPROVAL:
+                self.publications.checkpoint(publication)
+                session.commit()
+            decision = ReviewDecision.model_validate(publication.decision) if publication.decision else None
+            if not decision or not decision.approved:
+                raise YouTubeProblem("youtube_approval_required", "Approve the current version of the metadata before uploading.")
+            if decision.revision != publication.revision or request.revision != publication.revision:
+                raise YouTubeProblem("approval_stale", "The upload request does not match the approved metadata revision.")
+            metadata = YouTubeMetadata.model_validate(publication.metadata_draft)
+            self.permit_visibility(metadata, request.confirm_public)
+            self.oauth.connection(session, request.channel_id)
+            row = session.get(YouTubeUploadRow, publication.video_id)
+            if row and row.channel_id != request.channel_id:
+                raise YouTubeProblem("youtube_channel_mismatch", "This upload is bound to its originally authorized channel.")
+            if row and row.youtube_video_id:
+                return self.publications.view(session, publication), False
+            if row and publication.status == PublicationStatus.FAILED:
+                raise YouTubeProblem("youtube_upload_failed", "Review the last YouTube error before attempting this upload again.")
+            if not row or (not row.encrypted_session and not row.final_chunk_possible):
+                validate_schedule(metadata, minimum_lead=MIN_SCHEDULE_LEAD)
+            if not row:
+                if session.scalar(select(YouTubeUploadRow.video_id).where(
+                    YouTubeUploadRow.channel_id == request.channel_id,
+                    YouTubeUploadRow.artifact_sha256 == publication.artifact_sha256,
+                )):
+                    raise YouTubeProblem("youtube_duplicate", "An upload of this exact MP4 already exists or is being reconciled on this channel.")
+                row = YouTubeUploadRow(
+                    video_id=publication.video_id, channel_id=request.channel_id,
+                    artifact_sha256=publication.artifact_sha256, marker=f"autotube-{uuid4().hex}",
+                )
+                session.add(row)
+                try:
+                    session.flush()
+                except IntegrityError:
+                    session.rollback()
+                    raise YouTubeProblem("youtube_duplicate", "An upload of this exact MP4 already exists or is being reconciled.") from None
+                event(session, row, "upload_reserved", revision=request.revision, requested_visibility=metadata.visibility.value)
+            row.confirm_public = request.confirm_public
+            if publication.status != PublicationStatus.NEEDS_RECONCILIATION:
+                mark(publication, PublicationStatus.QUEUED)
+            session.commit()
+            return self.publications.view(session, publication), True
+
+    def save_receipt(
+        self, session: Session, publication: YouTubePublicationRow, row: YouTubeUploadRow,
+        receipt: UploadResult, *, reconciled: bool,
+    ) -> None:
+        metadata = YouTubeMetadata.model_validate(publication.metadata_draft)
+        assert receipt.video_id is not None
+        row.youtube_video_id = receipt.video_id
+        row.actual_visibility = receipt.visibility
+        row.actual_publish_at = receipt.publish_at
+        row.acknowledged_bytes = publication.size_bytes
+        row.encrypted_session = None
+        status = PublicationStatus.SCHEDULED if (
+            receipt.visibility == "private" and receipt.publish_at and metadata.publish_at
+        ) else PublicationStatus.UPLOADED
+        mismatch = (
+            receipt.visibility != metadata.visibility.value
+            or bool(metadata.publish_at) != bool(receipt.publish_at)
+            or (metadata.publish_at is not None and receipt.publish_at != metadata.publish_at.astimezone(UTC).isoformat())
+        )
+        row.last_error = "youtube_status_differs" if mismatch else None
+        mark(publication, status)
+        event(
+            session, row, "upload_reconciled" if reconciled else "upload_confirmed",
+            youtube_video_id=receipt.video_id, visibility=receipt.visibility,
+            publish_at=receipt.publish_at, status_differs=mismatch,
+        )
+        session.commit()
+
+    def reconcile(
+        self, session: Session, publication: YouTubePublicationRow, row: YouTubeUploadRow,
+        api: YouTubeData, playlist_id: str,
+    ) -> None:
+        row.encrypted_session = None
+        mark(publication, PublicationStatus.NEEDS_RECONCILIATION)
+        session.commit()
+        receipt = api.find_marker(playlist_id, row.marker)
+        if receipt is not None:
+            self.save_receipt(session, publication, row, receipt, reconciled=True)
+            return
+        row.last_error = "youtube_upload_uncertain"
+        event(session, row, "reconciliation_pending", code=row.last_error)
+        session.commit()
+
+    def apply_offset(
+        self, session: Session, publication: YouTubePublicationRow, row: YouTubeUploadRow, result: UploadResult,
+    ) -> None:
+        previous = row.acknowledged_bytes
+        assert result.offset is not None
+        row.acknowledged_bytes = result.offset
+        if previous != result.offset:
+            event(session, row, "upload_progress", acknowledged_bytes=result.offset)
+        session.commit()
+
+    def process(self, video_id: UUID) -> None:
+        try:
+            with publication_lock(self.config), Session(self.engine) as session:
+                publication = publication_row(session, video_id)
+                row = session.get(YouTubeUploadRow, str(video_id))
+                if not row or row.youtube_video_id or publication.status not in {
+                    PublicationStatus.QUEUED, PublicationStatus.UPLOADING,
+                    PublicationStatus.PAUSED, PublicationStatus.NEEDS_RECONCILIATION,
+                }:
+                    return
+                try:
+                    self.transfer(session, publication, row, video_id)
+                except YouTubeProblem as problem:
+                    row.last_error = problem.code
+                    if publication.status == PublicationStatus.NEEDS_RECONCILIATION:
+                        status = PublicationStatus.NEEDS_RECONCILIATION
+                    elif problem.temporary or row.final_chunk_possible:
+                        status = PublicationStatus.PAUSED
+                    else:
+                        status = PublicationStatus.FAILED
+                        if problem.code == "schedule_expired":
+                            row.encrypted_session = None
+                            row.acknowledged_bytes = 0
+                    mark(publication, status)
+                    event(session, row, "upload_interrupted", code=problem.code, status=status.value)
+                    session.commit()
+        except YouTubeProblem as problem:
+            if problem.code != "youtube_busy":
+                raise
+
+    def transfer(
+        self, session: Session, publication: YouTubePublicationRow, row: YouTubeUploadRow, video_id: UUID,
+    ) -> None:
+        if not self.config.youtube_uploads_enabled:
+            raise YouTubeProblem("youtube_uploads_disabled", "Live uploads are disabled.", 403, temporary=True)
+        connection = self.oauth.connection(session, row.channel_id)
+        playlist = connection.uploads_playlist_id
+        api = YouTubeData(self.oauth, row.channel_id)
+        if publication.status == PublicationStatus.NEEDS_RECONCILIATION:
+            self.reconcile(session, publication, row, api, playlist)
+            return
+        metadata = YouTubeMetadata.model_validate(publication.metadata_draft)
+        self.permit_visibility(metadata, row.confirm_public)
+        vault = CredentialVault(self.config)
+        purpose = f"upload:{row.video_id}"
+        size = publication.size_bytes
+        url = vault.unseal(purpose, row.encrypted_session) if row.encrypted_session else None
+        mark(publication, PublicationStatus.UPLOADING)
+        row.last_error = None
+        session.commit()
+
+        if url:
+            result = api.probe(url, size)
+            if result.video_id:
+                self.save_receipt(session, publication, row, result, reconciled=True)
+                return
+            if result.expired:
+                if row.final_chunk_possible:
+                    self.reconcile(session, publication, row, api, playlist)
+                    return
+                url = None
+                row.encrypted_session = None
+                row.acknowledged_bytes = 0
+                event(session, row, "incomplete_session_expired")
+                session.commit()
+            else:
+                self.apply_offset(session, publication, row, result)
+        elif row.final_chunk_possible:
+            self.reconcile(session, publication, row, api, playlist)
+            return
+
+        path = self.publications.media_path(video_id)
+        try:
+            with path.open("rb") as source:
+                initial_stat = fstat(source.fileno())
+                if initial_stat.st_size != size or file_digest(source, "sha256").hexdigest() != row.artifact_sha256:
+                    raise YouTubeProblem("artifact_changed", "The approved MP4 changed before upload.")
+                if url is None:
+                    validate_schedule(metadata, minimum_lead=MIN_SCHEDULE_LEAD)
+                    url = api.initialize(upload_payload(publication, metadata, row.marker), size)
+                    row.encrypted_session = vault.seal(purpose, url)
+                    event(session, row, "resumable_session_created")
+                    session.commit()
+                deadline = monotonic() + MAX_UPLOAD_SECONDS
+                recoveries = 0
+                while row.acknowledged_bytes < size:
+                    validate_schedule(metadata, minimum_lead=MIN_SCHEDULE_LEAD)
+                    if monotonic() >= deadline:
+                        raise YouTubeProblem("youtube_upload_timeout", "The upload reached its local execution limit.", 503, temporary=True)
+                    start = row.acknowledged_bytes
+                    current_stat = fstat(source.fileno())
+                    if current_stat.st_mtime_ns != initial_stat.st_mtime_ns or current_stat.st_size != size:
+                        raise YouTubeProblem("artifact_changed", "The approved MP4 changed during upload.")
+                    source.seek(start)
+                    chunk = source.read(min(CHUNK_BYTES, size - start))
+                    if len(chunk) != min(CHUNK_BYTES, size - start):
+                        raise YouTubeProblem("artifact_changed", "The approved MP4 could not be read in full.")
+                    if start + len(chunk) == size and not row.final_chunk_possible:
+                        row.final_chunk_possible = True
+                        event(session, row, "final_chunk_started", offset=start)
+                        session.commit()
+                    try:
+                        result = api.chunk(url, size, start, chunk)
+                    except YouTubeProblem as problem:
+                        if not problem.temporary or problem.code in {"youtube_quota", "youtube_reconnect"} or recoveries >= 2:
+                            raise
+                        recoveries += 1
+                        result = api.probe(url, size)
+                    if result.video_id:
+                        self.save_receipt(session, publication, row, result, reconciled=False)
+                        return
+                    if result.expired:
+                        if row.final_chunk_possible:
+                            self.reconcile(session, publication, row, api, playlist)
+                            return
+                        raise YouTubeProblem("youtube_session_expired", "YouTube expired the incomplete session. Resume to retry.", 503, temporary=True)
+                    self.apply_offset(session, publication, row, result)
+                    if row.acknowledged_bytes <= start:
+                        recoveries += 1
+                        if recoveries > 2:
+                            raise YouTubeProblem("youtube_no_progress", "YouTube did not acknowledge additional bytes.", 503, temporary=True)
+        except OSError:
+            raise YouTubeProblem("video_artifact_missing", "The verified MP4 could not be read.", 404, temporary=True) from None
