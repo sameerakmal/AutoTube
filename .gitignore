@@ -13,3 +13,6 @@ __pycache__/
 *.db.lock
 /output/
 
+/frontend/node_modules/
+/frontend/dist/
+/frontend/coverage/

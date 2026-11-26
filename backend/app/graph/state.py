@@ -71,6 +71,7 @@ class WorkflowState(BaseModel):
     finished_at: AwareDatetime | None = None
     research_mode: ResearchMode = ResearchMode.OFFLINE
     strategy: ApprovedStrategy | None = None
+    manual_topic: str | None = Field(default=None, max_length=160)
     recent_topics: list[str] = Field(default_factory=list)
     sources: list[SourceDocument] = Field(default_factory=list)
     topic_candidates: list[RankedTopic] = Field(default_factory=list)

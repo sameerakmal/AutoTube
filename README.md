@@ -209,6 +209,40 @@ The strategy agent uses confirmed free-tier Groq first, then Gemini under the ex
 
 For the EpochByte validation, the Mars Short remained private. Both Google endpoints returned HTTP 200 and Analytics returned zero rows. The [synthetic analytics fixture](fixtures/analytics_synthetic.json) is used only by tests and contains invented measurements.
 
+## Operator dashboard
+
+The dashboard runs locally against the same FastAPI, SQLite database, LangGraph checkpoints, and video directory as the CLI. Use Node.js 22.12 or newer in the Node.js 22 line, or Node.js 24. From the repository root, install and build the frontend:
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+Set `AUTOTUBE_DASHBOARD_PASSWORD` in the server's `.env` to a separate random password with at least 16 characters. Keep the existing admin bearer token for CLI/API clients. Apply the backend migration and start the server:
+
+```bash
+cd backend
+uv run alembic upgrade head
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open [the dashboard](http://127.0.0.1:8000/dashboard/). For frontend development, keep FastAPI at that address and run `npm --prefix frontend run dev` from the repo root. Open [the Vite dashboard](http://127.0.0.1:5173/dashboard/) to use the same-origin API proxy. A non-loopback dashboard needs HTTPS, a trusted reverse proxy that forwards the original scheme and host, and one FastAPI worker for the local session and job model.
+
+- **Generate.** In Content Studio choose automatic selection, a source-backed manual topic, or a previously approved strategy. Live research requires a configured niche, a positive daily API request cap, approved RSS feeds, and an enabled free-tier model. The dashboard accepts up to one new live Short per channel-local day and counts existing live research launches. It stages a draft after script review and render QA. The zero-cost target and existing request and image ledgers still apply.
+- **Recover.** Agent Pipeline displays saved LangGraph routes, retries, decisions, and errors. Use **Resume workflow** to recover eligible research, production, or draft preparation after interruption. A terminal graph failure is recorded as failed. CLI workspaces remain visible in the pipeline.
+- **Review.** Open the draft, play its revision-bound preview, and verify its disclosure and audience settings before approving. A revision request records feedback and sends the draft back for editing. Metadata edits create a new revision. Use **Visual revision** to create a replacement from the reviewed script and audio, then stage the replacement after QA. A superseded draft cannot be approved or uploaded.
+- **Upload.** Both YouTube switches are disabled. If uploads are separately authorized and enabled later, the dashboard offers private, unscheduled uploads only. It requires an approved current revision, explicit channel-bound upload consent, and Community Guidelines certification. Existing server-side guards and duplicate reservations continue to apply. Settings reports the switches and provider configuration without revealing credentials.
+- **Measure.** Analytics displays stored YouTube snapshots. Use **Collect or load snapshot** for a verified upload. Provider permissions, quotas, reporting delays, and the existing collection cache apply. A dash denotes a missing value. History plots collection times and the report values available at each point. AI Strategy labels exploratory recommendations and displays snapshot evidence and cohort sizes when available. Approved recommendations affect a future run when selected in Content Studio.
+
+Frontend verification:
+
+```bash
+npm --prefix frontend run typecheck
+npm --prefix frontend run lint
+npm --prefix frontend run test
+npm --prefix frontend run build
+```
+
 ## Verification
 
 Run the tests from `backend/`.

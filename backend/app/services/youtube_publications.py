@@ -22,7 +22,9 @@ from app.core.config import AppConfig
 from app.graph.state import RunStatus
 from app.graph.video_state import VideoState
 from app.graph.youtube_review import build_review_graph
-from app.models.database import VideoProductionRow, YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow
+from app.models.database import (
+    DashboardRevisionRequestRow, VideoProductionRow, YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
+)
 from app.schemas.research import ResearchMode
 from app.schemas.settings import Visibility
 from app.schemas.youtube import (
@@ -319,13 +321,27 @@ class Publications:
             session.commit()
             return self.view(session, row)
 
-    def decide(self, video_id: UUID, decision: ReviewDecision) -> PublicationView:
+    def decide(
+        self, video_id: UUID, decision: ReviewDecision, *, revision_note: str | None = None,
+    ) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
             row = publication_row(session, video_id)
             if decision.revision != row.revision:
                 raise YouTubeProblem("approval_stale", "Reload the current metadata revision.")
             if row.status == PublicationStatus.AWAITING_APPROVAL:
                 self.checkpoint(row)
+            requested = session.get(DashboardRevisionRequestRow, (row.video_id, row.revision))
+            if requested and decision.approved:
+                raise YouTubeProblem("revision_requested", "Edit or replace this draft before approving it.")
+            if revision_note is not None:
+                if decision.approved or (not requested and row.status != PublicationStatus.AWAITING_APPROVAL):
+                    raise YouTubeProblem("approval_not_pending", "This video has no pending review.")
+                if requested and requested.note != revision_note:
+                    raise YouTubeProblem("revision_requested", "A different revision request is already recorded.")
+                if requested is None:
+                    session.add(DashboardRevisionRequestRow(video_id=row.video_id, revision=row.revision, note=revision_note))
+                    # Persist the note before writing the decision to the separate checkpoint database.
+                    session.commit()
             if row.decision:
                 if row.decision != decision.model_dump(mode="json"):
                     raise YouTubeProblem("approval_decided", "The review already has a different decision.")

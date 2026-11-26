@@ -114,6 +114,15 @@ Implemented and verified on November 26, 2026. Phase 5 adds read-only YouTube An
 
 - **EpochByte live check.** The YouTube Data API returned HTTP 200 and confirmed the existing Mars Short `ah0JSK7QJJ0` was private. The connected grant also returned HTTP 200 for the video-filtered Analytics query, so additional consent was unnecessary. Analytics returned zero rows for the requested November 25 Pacific reporting date. AutoTube saved snapshot `d47a6a5f-c3f2-48e9-afea-a3a88d824b35` in the Phase 4.5 live database at 12:22:16 p.m. IST on November 26. A second invocation reused it. The report marks all nine metrics missing and excludes this private video from public cohort comparisons.
 - **Acceptance tests.** All 105 backend tests passed, including 10 Phase 5 cases. Labelled synthetic fixtures cover comparative reports, insufficient samples, missing metrics and numeric zeros, OAuth expiry and scope, retries and quota deferral, provider fallback, strategy decisions, and approval propagation through saved checkpoints. The live database migrated to `0006_analytics_strategy` and Alembic reported no schema drift.
-- **Production controls.** The paid-services budget remains zero and the target remains one Short per day. Both YouTube upload switches are disabled. The Mars Short remains private. Phase 6 is on hold pending operator approval.
+- **Production controls.** The paid-services budget remains zero and the target remains one Short per day. Both YouTube upload switches are disabled. The Mars Short remains private. Phase 5 is approved and complete.
 
 [Phase 5 commands](README.md#youtube-analytics-and-adaptive-strategy) · [Architecture](docs/architecture.md#phase-5-decisions)
+
+
+## Phase 6 · Operator dashboard
+
+- Eight responsive React routes use the existing FastAPI, SQL and LangGraph state. The dashboard includes authenticated checkpoint recovery, manual and automatic topic selection, verified artifact previews, revision-bound publication review, YouTube snapshot history, strategy decisions and quota settings.
+- Migration `0007_dashboard` adds durable inputs and revision-request notes. Dashboard sign-in requires a separate server password. A production build is served at `/dashboard/`.
+- Verification passed with 112 backend tests, four frontend component and integration tests, TypeScript, lint, and the production build. Chrome checks at 1440 px and 390 px covered sign-in, all eight routes, checkpoint history, and revision-bound playback of a local demo MP4. The built assets passed a scan for configured credentials.
+- The local SQLite database was backed up and upgraded to `0007_dashboard`. The post-migration check verified existing record counts and successful reads of saved research and videos, including an older production checkpoint. A separate operator password was configured in the ignored `.env`.
+- The target remains one Short per day with a zero paid-services budget. Both YouTube upload switches remain disabled. Phase 6 validation made no live upload or generation request. Phase 7 requires operator approval.

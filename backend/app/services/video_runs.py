@@ -65,6 +65,7 @@ class VideoRunner:
         self, research_id: UUID, *, voice: str | None = None, speed: float | None = None,
         music_manifest: Path | None = None, original_music: bool = False,
         allow_pixabay: bool = False, allow_edge: bool = False, use_live_media: bool = False,
+        run_id: UUID | None = None,
     ) -> UUID:
         research = ResearchRunner(self.engine, self.config).load(research_id)
         if research.status is not RunStatus.SUCCEEDED or not research.script_versions or not research.selected_topic:
@@ -94,9 +95,9 @@ class VideoRunner:
             original_music=original_music, allow_pixabay=allow_pixabay, allow_edge=allow_edge,
             use_live_media=use_live_media,
         )
-        return self.queue(inputs)
+        return self.queue(inputs, run_id=run_id)
 
-    def create_visual_rerender(self, source_id: UUID) -> UUID:
+    def create_visual_rerender(self, source_id: UUID, *, run_id: UUID | None = None) -> UUID:
         source = self.load(source_id)
         if (
             source.status is not RunStatus.SUCCEEDED or source.narration is None
@@ -107,10 +108,10 @@ class VideoRunner:
         reviewed = ReviewedAudio(
             narration=source.narration, captions_srt=source.captions_srt, captions_ass=source.captions_ass,
         )
-        return self.queue(source.inputs.model_copy(update={"reviewed_audio": reviewed}))
+        return self.queue(source.inputs.model_copy(update={"reviewed_audio": reviewed}), run_id=run_id)
 
-    def queue(self, inputs: VideoInput) -> UUID:
-        run_id = uuid4()
+    def queue(self, inputs: VideoInput, *, run_id: UUID | None = None) -> UUID:
+        run_id = run_id or uuid4()
         with Session(self.engine) as session:
             session.add(VideoProductionRow(
                 id=str(run_id), research_run_id=str(inputs.research_id), status=RunStatus.QUEUED.value,

@@ -24,6 +24,7 @@ class AppConfig(BaseSettings):
 
     database_url: str = Field(default=f"sqlite:///{BACKEND_DIR / 'autotube.db'}", repr=False)
     admin_token: SecretStr | None = None
+    dashboard_password: SecretStr | None = Field(default=None, min_length=16, max_length=512)
     research_checkpoint_path: Path = BACKEND_DIR / "research-checkpoints.db"
     llm_primary_provider: Literal["gemini", "groq"] = "gemini"
     llm_fallback_provider: Literal["gemini", "groq", "none"] = "none"

@@ -191,7 +191,9 @@ def publish(
     tasks: BackgroundTasks, client: GoogleClient,
 ) -> PublicationView:
     engine, config = request.app.state.engine, request.app.state.config
-    result, pending = YouTubeUploads(engine, config, client).queue(video_id, authorization)
+    result, pending = YouTubeUploads(engine, config, client).queue(
+        video_id, authorization, private_only=getattr(request.state, "dashboard_authenticated", False),
+    )
     if pending:
         tasks.add_task(upload_in_background, engine, config, request.app.state.youtube_transport, video_id)
     else:

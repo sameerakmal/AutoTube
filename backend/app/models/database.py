@@ -34,6 +34,9 @@ class WorkflowRunRow(Base):
     research_mode: Mapped[str | None] = mapped_column(String(16))
     research_input: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     strategy: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    manual_topic: Mapped[str | None] = mapped_column(String(160))
+    dashboard_managed: Mapped[bool] = mapped_column(server_default=false())
+    dashboard_error: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     selected_topic: Mapped[str | None] = mapped_column(String(400))
     research_error: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     model_requests: Mapped[int] = mapped_column(server_default="0")
@@ -169,3 +172,12 @@ class StrategyRunRow(Base):
     recommendations: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
     decision: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+
+
+class DashboardRevisionRequestRow(Base):
+    __tablename__ = "dashboard_revision_requests"
+
+    video_id: Mapped[str] = mapped_column(ForeignKey("youtube_publications.video_id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    note: Mapped[str] = mapped_column(String(400))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

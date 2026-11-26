@@ -52,6 +52,7 @@ INSTRUCTIONS = {
         "Propose up to five distinct short-video topics appropriate for the given niche and audience. "
         "Use only supplied source IDs. Score relevance, visual potential, and educational value from "
         "0 to 100. Prefer concrete source-backed angles. Return no topics if the inputs do not fit. "
+        "When requested_topic is present, use it verbatim as the only candidate title if the sources can support it. "
         "Consider approved_editorial_direction when supplied and supported by sources. Do not invent trend or performance data."
     ),
     ModelTask.EVIDENCE: (

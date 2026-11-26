@@ -168,7 +168,7 @@ def setup(migrated_database, database_url, tmp_path, monkeypatch):
     google = MockGoogle()
     transport = httpx.MockTransport(google)
     checkpoint_states = {}
-    monkeypatch.setattr(VideoRunner, "load", lambda self, video_id: checkpoint_states[video_id])
+    monkeypatch.setattr(VideoRunner, "load", lambda self, video_id, require_artifact=True: checkpoint_states[video_id])
     app = create_app(configs, youtube_transport=transport)
     with TestClient(app, base_url="http://localhost:8000") as client:
         def make_video(contents=b"mock MP4 bytes", mode=ResearchMode.OFFLINE, *, replaces=None, generated=False):
@@ -600,3 +600,64 @@ def test_access_log_redacts_callback_query_without_breaking_uvicorn_formatter():
     assert RedactYouTubeUrls().filter(record)
     output = AccessFormatter("%(client_addr)s %(request_line)s %(status_code)s", use_colors=False).format(record)
     assert "[redacted]" in output and "secret" not in output and "private" not in output
+
+
+def test_dashboard_preview_binds_bytes_and_revision_and_rejects_superseded_drafts(setup):
+    client, _, _, make_video = setup
+    source = make_video(b"original approved bytes")
+    replacement = make_video(b"replacement reviewed bytes", replaces=source)
+    root = "/api/v1/dashboard/approvals"
+    assert client.post(f"{VIDEOS}/{source}/metadata", headers=ADMIN).status_code == 200
+    path = f"{root}/{source}/preview"
+    assert client.get(f"{path}/1").status_code == 401
+    context = client.get(f"/api/v1/dashboard/media/{source}", headers=ADMIN)
+    assert context.status_code == 200
+    assert any(item["status"] == "awaiting_approval" for item in context.json()["review_checkpoints"])
+    response = client.get(f"{path}/1", headers=ADMIN | {"Range": "bytes=0-7"})
+    assert response.status_code == 206 and response.content == b"original"
+    assert client.get(f"{path}/2", headers=ADMIN).status_code == 409
+    revised = client.post(f"{root}/{source}/revision", headers=ADMIN, json={
+        "revision": 1, "note": "Revise the visuals while preserving the narration.",
+    })
+    assert revised.status_code == 200 and revised.json()["status"] == "rejected"
+    listing = client.get(root, headers=ADMIN).json()
+    assert listing[0]["revision_note"] == "Revise the visuals while preserving the narration."
+    staged = client.post(f"{root}/{source}/replace", headers=ADMIN, json={
+        "revision": 1, "replacement_id": str(replacement),
+    })
+    assert staged.status_code == 200 and staged.json()["revision"] == 2
+    assert client.get(f"{path}/1", headers=ADMIN).status_code == 409
+    assert approve(client, source, 1).status_code == 409
+    assert client.get(f"{root}/{replacement}/preview/2", headers=ADMIN).content == b"replacement reviewed bytes"
+    export = client.app.state.config.video_output_dir / str(replacement) / "autotube.mp4"
+    export.write_bytes(b"other bytes")
+    assert client.get(f"{root}/{replacement}/preview/2", headers=ADMIN).json()["detail"]["code"] == "artifact_changed"
+
+
+def test_dashboard_analytics_returns_verified_history_with_zero_and_missing_metrics(setup):
+    from app.models.database import AnalyticsSnapshotRow
+    from app.schemas.strategy import AnalyticsSnapshot
+
+    client, google, _, make_video = setup
+    video = make_video()
+    prepare(client, video)
+    connect(client, google)
+    snapshot = AnalyticsSnapshot(
+        id=uuid4(), video_id=video, status="partial", collected_at=utc_now(), visibility="private",
+        metrics={"views": 14, "likes": 0}, missing_metrics=["shares"],
+    )
+    with Session(client.app.state.engine) as session:
+        session.add(YouTubeUploadRow(video_id=str(video), channel_id=CHANNEL, artifact_sha256="0" * 64,
+                                     marker="mock-receipt", youtube_video_id=VIDEO, actual_visibility="private"))
+        session.add(AnalyticsSnapshotRow(
+            id=str(snapshot.id), video_id=str(video), channel_id=CHANNEL,
+            collected_at=snapshot.collected_at, result=snapshot.model_dump(mode="json"),
+        ))
+        session.commit()
+    endpoint = "/api/v1/dashboard/analytics"
+    assert client.get(endpoint + "/videos", headers=ADMIN).json()[0]["id"] == str(video)
+    result = client.get(endpoint, headers=ADMIN, params={"video_id": str(video)}).json()
+    assert result["report"]["source"] == "youtube"
+    assert result["history"][0]["metrics"] == {"views": 14, "likes": 0}
+    assert result["history"][0]["missing_metrics"] == ["shares"]
+    assert client.get(endpoint, headers=ADMIN, params={"video_id": str(uuid4())}).json()["history"] == []

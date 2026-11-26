@@ -7,7 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dependencies import DatabaseSession
 from app.models.database import (
-    ChannelConfigRow, LLMUsageRow, ModelUsageRow, VideoProductionRow, WorkflowRunRow,
+    AnalyticsCooldownRow, AnalyticsSnapshotRow, ChannelConfigRow, DashboardRevisionRequestRow,
+    LLMUsageRow, ModelUsageRow, StrategyRunRow, VideoProductionRow, WorkflowRunRow,
     YouTubeConnectionRow, YouTubeOAuthStateRow, YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
 )
 from app.schemas.settings import ChannelSettings
@@ -40,7 +41,7 @@ def readiness(response: Response, session: DatabaseSession) -> Readiness:
             session.execute(select(VideoProductionRow).where(False)).close()
             for table in (
                 YouTubeConnectionRow, YouTubeOAuthStateRow, YouTubePublicationRow, YouTubeUploadRow,
-                YouTubeUploadEventRow,
+                YouTubeUploadEventRow, AnalyticsSnapshotRow, AnalyticsCooldownRow, StrategyRunRow, DashboardRevisionRequestRow,
             ):
                 session.execute(select(table).where(False)).close()
             return Readiness(status="ready")

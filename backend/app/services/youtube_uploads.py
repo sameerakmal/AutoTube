@@ -153,7 +153,7 @@ class YouTubeUploads:
         if goes_public and not confirm_public:
             raise YouTubeProblem("public_confirmation_required", "Confirm public visibility explicitly, including scheduled releases.")
 
-    def queue(self, video_id: UUID, request: PublishRequest):
+    def queue(self, video_id: UUID, request: PublishRequest, *, private_only: bool = False):
         if not self.config.youtube_uploads_enabled:
             raise YouTubeProblem("youtube_uploads_disabled", "Live uploads are disabled. Enable them only for an authorized upload.", 403)
         CredentialVault(self.config)
@@ -168,6 +168,8 @@ class YouTubeUploads:
             if decision.revision != publication.revision or request.revision != publication.revision:
                 raise YouTubeProblem("approval_stale", "The upload request does not match the approved metadata revision.")
             metadata = YouTubeMetadata.model_validate(publication.metadata_draft)
+            if private_only and (metadata.visibility is not Visibility.PRIVATE or metadata.publish_at):
+                raise YouTubeProblem("private_upload_only", "The dashboard allows only private, unscheduled uploads.", 403)
             self.permit_visibility(metadata, request.confirm_public)
             self.oauth.connection(session, request.channel_id)
             row = session.get(YouTubeUploadRow, publication.video_id)

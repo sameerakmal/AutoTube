@@ -172,7 +172,12 @@ class ResearchRunner:
                 "live_setup", "Configure a selected LLM provider and confirm its free tier",
             )
 
-    def create(self, mode: ResearchMode, *, strategy_id: UUID | None = None) -> UUID:
+    def create(
+        self, mode: ResearchMode, *, strategy_id: UUID | None = None, manual_topic: str | None = None,
+        dashboard_id: UUID | None = None,
+    ) -> UUID:
+        if manual_topic and (mode is not ResearchMode.LIVE or strategy_id is not None):
+            raise ResearchProblem("invalid_topic_mode", "Choose a manual topic or an approved strategy for live research.")
         strategy = None
         with Session(self.engine) as session:
             if strategy_id is not None and mode is not ResearchMode.LIVE:
@@ -194,10 +199,11 @@ class ResearchRunner:
                 from app.services.strategies import approved_direction
 
                 strategy = approved_direction(session, strategy_id, settings)
-            run_id = uuid4()
+            run_id = dashboard_id or uuid4()
             session.add(WorkflowRunRow(
                 id=str(run_id), status=RunStatus.QUEUED, stage=WorkflowStage.LOAD_CONTEXT,
                 research_mode=mode.value, research_input=settings.model_dump(mode="json"),
+                manual_topic=manual_topic, dashboard_managed=dashboard_id is not None,
                 strategy=strategy.model_dump(mode="json") if strategy else None,
             ))
             session.commit()
@@ -230,7 +236,7 @@ class ResearchRunner:
         state = WorkflowState(
             run_id=UUID(row.id), channel_config=ChannelSettings.model_validate(row.research_input),
             status=RunStatus(row.status), research_mode=ResearchMode(row.research_mode),
-            created_at=created_at, strategy=ApprovedStrategy.model_validate(row.strategy) if row.strategy else None,
+            created_at=created_at, manual_topic=row.manual_topic, strategy=ApprovedStrategy.model_validate(row.strategy) if row.strategy else None,
         )
         reconcile_requests(session, row, state)
         return state

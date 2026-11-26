@@ -318,3 +318,9 @@ def test_ffmpeg_renders_decodes_and_checks_av_sync(tmp_path, monkeypatch, jpeg_i
     assert result.quality.max_cue_onset_delay_ms <= 50
     assert result.video_path.is_file()
     assert result.licenses_path.is_file()
+
+
+def test_legacy_production_checkpoint_accepts_obsolete_speed_override():
+    state = VideoState(run_id=uuid4(), inputs=offline_inputs(), created_at=utc_now(), status=RunStatus.FAILED)
+    checkpoint = state.model_dump(mode="json") | {"speed_override": 0.882}
+    assert VideoState.model_validate(checkpoint) == state

@@ -5,7 +5,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.provider import ModelTask, Output, ResearchProblem, StructuredModel, utc_now
-from app.agents.research import MIN_EVIDENCE, duplicate, evaluate_script, rank_topics, restricted
+from app.agents.research import MIN_EVIDENCE, duplicate, evaluate_script, normalized, rank_topics, restricted
 from app.graph.state import ApiUsage, RunStatus, WorkflowError, WorkflowStage, WorkflowState
 from app.schemas.research import (
     Evidence, EvidenceProposals, RevisionTarget, ScriptDraft, ScriptReview, ScriptVersion, TopicProposals,
@@ -99,14 +99,19 @@ def build_research_graph(
             **({"approved_editorial_direction": state.strategy.model_dump(
                 include={"topic", "topic_family"}, mode="json",
             )} if state.strategy else {}),
+            **({"requested_topic": state.manual_topic} if state.manual_topic else {}),
             sources=[source.model_dump(mode="json") for source in state.sources],
         )
         state.topic_candidates = rank_topics(
-            result.candidates, state.sources, state.recent_topics, state.channel_config.restricted_topics
+            [candidate for candidate in result.candidates
+             if not state.manual_topic or normalized(candidate.title) == normalized(state.manual_topic)],
+            state.sources, state.recent_topics, state.channel_config.restricted_topics,
         )
         if not state.topic_candidates:
             raise ResearchProblem("no_eligible_topic", "No eligible, source-backed topic remained after filtering")
         state.selected_topic = state.topic_candidates[0]
+        if state.manual_topic:
+            state.selected_topic = state.selected_topic.model_copy(update={"title": state.manual_topic})
 
     def collect(state: WorkflowState) -> None:
         topic = state.selected_topic

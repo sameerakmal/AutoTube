@@ -107,6 +107,23 @@ def configured_providers(config: AppConfig) -> list[str]:
     ]
 
 
+def provider_availability(config: AppConfig) -> dict[str, str]:
+    statuses = dict.fromkeys(PROVIDERS, "unavailable")
+    for provider in configured_providers(config):
+        key = getattr(config, f"{provider}_api_key")
+        identity = (provider, sha256(key.get_secret_value().encode()).digest())
+        with _registry_lock:
+            circuit = _circuits.get(identity)
+        statuses[provider] = "configured"
+        if circuit:
+            with circuit.lock:
+                if circuit.until > monotonic():
+                    statuses[provider] = "cooling_down"
+                elif circuit.probing:
+                    statuses[provider] = "checking_recovery"
+    return statuses
+
+
 def build_model(
     config: AppConfig, client: httpx.Client, retry_limit: int, reserve: Callable[[str], None],
     record: Callable[[str, ApiUsage], None] | None = None,
