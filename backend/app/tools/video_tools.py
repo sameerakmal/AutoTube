@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import AppConfig
+from app.core.execution import media_descriptors
 from app.graph.state import WorkflowStage
 
 
@@ -27,7 +28,7 @@ class VideoTools:
         try:
             return subprocess.run(
                 [executable, *args], cwd=cwd, capture_output=True, check=True, timeout=timeout,
-                input=input_bytes,
+                input=input_bytes, pass_fds=media_descriptors(),
             )
         except FileNotFoundError:
             raise VideoProblem("media_tool_missing", f"Install or configure {Path(executable).name}.") from None

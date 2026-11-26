@@ -35,9 +35,11 @@ def reserve_revision(state: WorkflowState, stage: WorkflowStage) -> bool:
 
 
 def build_research_graph(
-    model: StructuredModel, sources: ResearchSources, recent_topics: list[str] | None = None
+    model: StructuredModel, sources: ResearchSources, recent_topics: list[str] | None = None,
+    *, historical_titles: set[str] | None = None,
 ) -> StateGraph:
     started_at = monotonic()
+    historical_titles = historical_titles or set()
 
     def add_usage(state: WorkflowState, name: str, usage: ApiUsage) -> None:
         previous = state.api_usage.get(name, ApiUsage())
@@ -67,7 +69,10 @@ def build_research_graph(
             try:
                 if monotonic() - started_at >= MAX_EXECUTION_SECONDS:
                     raise ResearchProblem("run_timeout", "Research exceeded its active execution time limit")
-                if state.selected_topic and duplicate(state.selected_topic.title, state.recent_topics):
+                if state.selected_topic and (
+                    normalized(state.selected_topic.title) in historical_titles
+                    or duplicate(state.selected_topic.title, state.recent_topics)
+                ):
                     raise ResearchProblem("duplicate_topic", "The selected topic already completed in another run")
                 action(state)
             except ResearchProblem as problem:
@@ -104,7 +109,8 @@ def build_research_graph(
         )
         state.topic_candidates = rank_topics(
             [candidate for candidate in result.candidates
-             if not state.manual_topic or normalized(candidate.title) == normalized(state.manual_topic)],
+             if normalized(candidate.title) not in historical_titles
+             and (not state.manual_topic or normalized(candidate.title) == normalized(state.manual_topic))],
             state.sources, state.recent_topics, state.channel_config.restricted_topics,
         )
         if not state.topic_candidates:

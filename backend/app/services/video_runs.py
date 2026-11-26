@@ -11,6 +11,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from app.agents.provider import ResearchProblem, utc_now
+from app.core.execution import media_lock
 from app.core.config import AppConfig
 from app.graph.state import RunStatus, WorkflowError, WorkflowStage
 from app.graph.video import build_video_graph
@@ -166,7 +167,7 @@ class VideoRunner:
             session.commit()
 
     def resume(self, run_id: UUID) -> VideoState:
-        with workspace_lock(self.checkpoint), tracing_context(enabled=False):
+        with media_lock(self.config), workspace_lock(self.checkpoint), tracing_context(enabled=False):
             state = self.load(run_id)
             if state.status in TERMINAL:
                 self.record(state)
@@ -214,6 +215,7 @@ class VideoRunner:
                     state.stage = problem.stage or state.stage
                     state.errors.append(WorkflowError(
                         stage=state.stage, code=problem.code, message=str(problem), retryable=True,
+                        retry_after=problem.retry_after,
                     ))
                     self.record(state)
             return state

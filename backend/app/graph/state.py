@@ -45,6 +45,7 @@ class WorkflowError(BaseModel):
     code: str = Field(min_length=1)
     message: str = Field(min_length=1)
     retryable: bool
+    retry_after: float | None = Field(default=None, ge=0)
 
 
 class ApiUsage(BaseModel):

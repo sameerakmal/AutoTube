@@ -125,4 +125,17 @@ Implemented and verified on November 26, 2026. Phase 5 adds read-only YouTube An
 - Migration `0007_dashboard` adds durable inputs and revision-request notes. Dashboard sign-in requires a separate server password. A production build is served at `/dashboard/`.
 - Verification passed with 112 backend tests, four frontend component and integration tests, TypeScript, lint, and the production build. Chrome checks at 1440 px and 390 px covered sign-in, all eight routes, checkpoint history, and revision-bound playback of a local demo MP4. The built assets passed a scan for configured credentials.
 - The local SQLite database was backed up and upgraded to `0007_dashboard`. The post-migration check verified existing record counts and successful reads of saved research and videos, including an older production checkpoint. A separate operator password was configured in the ignored `.env`.
-- The target remains one Short per day with a zero paid-services budget. Both YouTube upload switches remain disabled. Phase 6 validation made no live upload or generation request. Phase 7 requires operator approval.
+- The target remains one Short per day with a zero paid-services budget. Both YouTube upload switches remain disabled. Phase 6 validation made no live upload or generation request. The operator approved Phase 6.
+
+
+## Phase 7 · Daily automation, reliability, and deployment readiness
+
+- Migration `0008_automation` adds the daily schedule and execution journal. The Automation dashboard shows the next execution, history, failures, retries, local resource use, and quota usage. The local schedule starts disabled at 09:00 Asia/Kolkata.
+- Scheduled production uses local analytics snapshots and eligible unused human-approved strategy guidance, then reuses the research, video, and review checkpoints. It coalesces missed slots, serializes media work across local processes, and stages one verified Short for human review with private metadata. Both upload switches stayed disabled. Phase 7 made no live generation or upload requests.
+- The local database was backed up before migration. All 14 pre-existing tables retained their row counts, and Alembic reported no schema drift. Backup and recovery tests include committed WAL data, separate checkpoint files, and the Cloudflare ledger.
+- Verification passed with 123 backend tests, five frontend tests, TypeScript, ESLint, Python compilation, and the frontend production build. The schedule tests use an accelerated clock and mocked providers.
+- The generated macOS LaunchAgent passed `plutil` validation. The managed service applied migrations to an isolated database, served the built dashboard on loopback, and shut down on SIGTERM. The LaunchAgent is ready for installation. macOS power settings were untouched.
+- The Docker configuration and free-hosting assessment are available in the deployment guide. Docker execution, a login-cycle LaunchAgent test, and an external hosting pilot remain unverified. The existing macOS workspace remains the zero-cost deployment path.
+- Phase 8 is pending operator approval.
+
+[Daily automation](README.md#daily-automation) · [Architecture](docs/architecture.md#phase-7-decisions) · [Deployment and recovery](docs/deployment.md)

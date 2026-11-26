@@ -119,5 +119,5 @@ class ApprovedRssSources:
                 notes.append(f"Could not read approved feed {feed}")
 
         if not documents:
-            raise ResearchProblem("sources_unavailable", "No usable entries were retrieved from approved feeds")
+            raise ResearchProblem("sources_unavailable", "No usable entries were retrieved from approved feeds", pause=True)
         return list(documents.values()), notes

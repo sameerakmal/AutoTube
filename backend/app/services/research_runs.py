@@ -1,7 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC
-from fcntl import LOCK_EX, LOCK_NB, flock
 from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -16,8 +15,10 @@ from sqlalchemy.orm import Session
 from app.agents.gemini import MODEL as LEGACY_MODEL
 from app.agents.offline import OfflineResearch
 from app.agents.provider import ResearchProblem, StructuredModel, utc_now
+from app.agents.research import normalized
 from app.agents.routing import build_model, configured_providers
 from app.core.config import AppConfig
+from app.core.execution import media_lock, workspace_lock as workspace_lock
 from app.graph.research import CheckpointState, build_research_graph
 from app.graph.state import ApiUsage, RunStatus, WorkflowError, WorkflowStage, WorkflowState
 from app.models.database import ChannelConfigRow, LLMUsageRow, ModelUsageRow, VideoProductionRow, WorkflowRunRow
@@ -27,17 +28,6 @@ from app.schemas.strategy import ApprovedStrategy
 from app.tools.research_sources import APPROVED_FEEDS, ApprovedRssSources, ResearchSources
 
 TERMINAL = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
-
-
-@contextmanager
-def workspace_lock(checkpoint_path: Path) -> Iterator[None]:
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    with Path(f"{checkpoint_path}.lock").open("a", encoding="utf-8") as lock:
-        try:
-            flock(lock.fileno(), LOCK_EX | LOCK_NB)
-        except BlockingIOError:
-            raise ResearchProblem("active_run", "Another research run is active in this workspace") from None
-        yield
 
 
 def read_channel_settings(session: Session) -> ChannelSettings:
@@ -172,6 +162,15 @@ class ResearchRunner:
                 "live_setup", "Configure a selected LLM provider and confirm its free tier",
             )
 
+    def require_live_setup(self, settings: ChannelSettings) -> None:
+        self.require_live_credentials()
+        if (
+            not settings.niche or not settings.daily_api_request_limit
+            or not settings.preferred_sources
+            or any(str(feed) not in APPROVED_FEEDS for feed in settings.preferred_sources)
+        ):
+            raise ResearchProblem("live_setup", "Set a niche, a positive API request limit, and approved RSS feeds")
+
     def create(
         self, mode: ResearchMode, *, strategy_id: UUID | None = None, manual_topic: str | None = None,
         dashboard_id: UUID | None = None,
@@ -183,16 +182,8 @@ class ResearchRunner:
             if strategy_id is not None and mode is not ResearchMode.LIVE:
                 raise ResearchProblem("strategy_requires_live", "Use an approved strategy with a live research run.")
             if mode is ResearchMode.LIVE:
-                self.require_live_credentials()
                 settings = read_channel_settings(session)
-                if (
-                    not settings.niche or not settings.daily_api_request_limit
-                    or not settings.preferred_sources
-                    or any(str(feed) not in APPROVED_FEEDS for feed in settings.preferred_sources)
-                ):
-                    raise ResearchProblem(
-                        "live_setup", "Set a niche, a positive API request limit, and approved RSS feeds"
-                    )
+                self.require_live_setup(settings)
             else:
                 settings = ChannelSettings(niche="Space education")
             if strategy_id is not None:
@@ -260,7 +251,9 @@ class ResearchRunner:
             )
 
     def resume(self, run_id: UUID) -> WorkflowState:
-        with workspace_lock(self.checkpoint_path), tracing_context(enabled=False):
+        with (media_lock(self.config),
+              workspace_lock(self.checkpoint_path, busy="Another research run is active in this workspace"),
+              tracing_context(enabled=False)):
             state = self.load(run_id)
             if state.status in TERMINAL:
                 record_state(self.engine, state)
@@ -283,12 +276,12 @@ class ResearchRunner:
             ))
         titles: list[str] = []
         for row in rows:
-            if row.status == RunStatus.SUCCEEDED and row.selected_topic:
+            if row.selected_topic:
                 titles.append(row.selected_topic)
             elif row.status in {RunStatus.RUNNING, RunStatus.PAUSED}:
                 # The checkpoint may be ahead of the run row if the previous process stopped.
                 data = checkpoint_data(saver, row.id)
-                if data and data["status"] == RunStatus.SUCCEEDED:
+                if data:
                     state = WorkflowState.model_validate(data)
                     if state.selected_topic:
                         titles.append(state.selected_topic.title)
@@ -298,8 +291,18 @@ class ResearchRunner:
         self, state: WorkflowState, saver: SqliteSaver, model: StructuredModel, sources: ResearchSources
     ) -> WorkflowState:
         config = {"configurable": {"thread_id": str(state.run_id)}, "recursion_limit": 40}
-        titles = self.recent_live_topics(saver, state.run_id) if state.research_mode is ResearchMode.LIVE else None
-        graph = build_research_graph(model, sources, titles).compile(checkpointer=saver)
+        titles = None
+        historical = set()
+        if state.research_mode is ResearchMode.LIVE:
+            titles = self.recent_live_topics(saver, state.run_id)
+            with Session(self.engine) as session:
+                historical = {normalized(title) for title in session.scalars(
+                    select(WorkflowRunRow.selected_topic).distinct().where(
+                        WorkflowRunRow.id != str(state.run_id), WorkflowRunRow.research_mode == ResearchMode.LIVE,
+                        WorkflowRunRow.status == RunStatus.SUCCEEDED, WorkflowRunRow.selected_topic.is_not(None),
+                    ),
+                )}
+        graph = build_research_graph(model, sources, titles, historical_titles=historical).compile(checkpointer=saver)
         snapshot = graph.get_state(config)
         initial: CheckpointState | None = None
         if "data" not in snapshot.values:
@@ -320,6 +323,7 @@ class ResearchRunner:
             state.stage = problem.stage or state.stage
             state.errors.append(WorkflowError(
                 stage=state.stage, code=problem.code, message=str(problem), retryable=True,
+                retry_after=problem.retry_after,
             ))
             record_state(self.engine, state)
 

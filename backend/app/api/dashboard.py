@@ -18,13 +18,14 @@ from app.api.dependencies import DatabaseSession, require_admin
 from app.api.youtube import OAuth, PublicationService, google_client
 from app.graph.state import RunStatus
 from app.models.database import (
-    AnalyticsSnapshotRow, DashboardRevisionRequestRow, ModelUsageRow, StrategyRunRow,
+    AnalyticsSnapshotRow, AutomationRunRow, DashboardRevisionRequestRow, ModelUsageRow, StrategyRunRow,
     VideoProductionRow, WorkflowRunRow, YouTubeConnectionRow, YouTubePublicationRow, YouTubeUploadRow,
 )
 from app.schemas.strategy import AnalyticsSnapshot
 from app.schemas.youtube import PublicationStatus, ReviewDecision, ReviewRequest
 from app.services import dashboard_jobs
 from app.services.analytics_reports import performance_report
+from app.services.automation import Schedule
 from app.services.research_runs import ResearchRunner, read_channel_settings, workspace_lock
 from app.services.strategies import decide_strategy, propose_strategy, strategy_view
 from app.services.video_runs import VideoRunner
@@ -111,6 +112,27 @@ def settings(request: Request, session: DatabaseSession, oauth: OAuth):
                     "daily_video_count": channel.daily_video_count, "daily_budget_inr": channel.daily_budget_inr,
                     "approval_mode": channel.approval_mode, "visibility": channel.visibility},
     }
+
+
+@router.get("/automation")
+def automation(request: Request, session: DatabaseSession):
+    return request.app.state.scheduler.snapshot(session)
+
+
+@router.put("/automation", status_code=204)
+def configure_automation(body: Schedule, request: Request):
+    request.app.state.scheduler.configure(body)
+
+
+@router.post("/automation/run", status_code=202)
+def trigger_automation(request: Request):
+    return {"id": request.app.state.scheduler.trigger()}
+
+
+@router.post("/automation/{run_id}/recover", status_code=202)
+def recover_automation(run_id: UUID, request: Request):
+    request.app.state.scheduler.recover(run_id)
+    return {"id": run_id}
 
 
 @router.get("/overview")
@@ -213,6 +235,7 @@ def run_detail(run_id: UUID, request: Request, session: DatabaseSession):
              .where(VideoProductionRow.research_run_id == row.id).order_by(VideoProductionRow.created_at.desc()))
     for video, publication, upload in session.execute(query):
         productions.append(view_video(request, video, publication, upload))
+    scheduled = session.get(AutomationRunRow, row.id)
     busy = request.app.state.dashboard_jobs.active(row.id)
     primary_id = str(dashboard_jobs.production_id(run_id))
     primary = next((video for video in productions if video["id"] == primary_id), None)
@@ -224,7 +247,7 @@ def run_detail(run_id: UUID, request: Request, session: DatabaseSession):
     retryable = row.dashboard_error is None or row.dashboard_error["retryable"]
     return workflow(row) | {
         "busy": busy, "unavailable": unavailable,
-        "resumable": bool(not busy and not unavailable and retryable and (
+        "resumable": bool(not scheduled and not busy and not unavailable and retryable and (
             dashboard_jobs.resumable(row.status) or handoff_required
         )),
         "checkpoints": checkpoints(config.research_checkpoint_path, row.id),
@@ -256,6 +279,9 @@ def generate(body: Generate, request: Request, tasks: BackgroundTasks, session: 
 
 @router.post("/runs/{run_id}/resume", status_code=202)
 def resume(run_id: UUID, request: Request, tasks: BackgroundTasks, session: DatabaseSession):
+    if session.get(AutomationRunRow, str(run_id)):
+        request.app.state.scheduler.recover(run_id)
+        return {"id": run_id}
     detail = run_detail(run_id, request, session)
     if not (detail["busy"] or detail["resumable"]):
         raise YouTubeProblem("resume_unavailable", "This workflow cannot resume from its current state.", 409)
@@ -343,12 +369,15 @@ def visual(video_id: UUID, index: int, request: Request):
 
 
 @router.post("/media/{video_id}/resume", status_code=202)
-def resume_video(video_id: UUID, request: Request, tasks: BackgroundTasks):
+def resume_video(video_id: UUID, request: Request, tasks: BackgroundTasks, session: DatabaseSession):
     state = media_state(request, video_id)
     if not dashboard_jobs.resumable(state.status):
         raise YouTubeProblem("resume_unavailable", "This production cannot resume from its current state.", 409)
     application = request.app.state
     research_id = state.inputs.research_id
+    if video_id == dashboard_jobs.production_id(research_id) and session.get(AutomationRunRow, str(research_id)):
+        application.scheduler.recover(research_id)
+        return {"id": video_id}
     if application.dashboard_jobs.active(str(research_id)):
         raise YouTubeProblem("active_run", "The parent workflow is currently active.", 409)
     if video_id == dashboard_jobs.production_id(research_id):

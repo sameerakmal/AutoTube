@@ -7,7 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dependencies import DatabaseSession
 from app.models.database import (
-    AnalyticsCooldownRow, AnalyticsSnapshotRow, ChannelConfigRow, DashboardRevisionRequestRow,
+    AnalyticsCooldownRow, AnalyticsSnapshotRow, AutomationRunRow, AutomationSettingsRow,
+    ChannelConfigRow, DashboardRevisionRequestRow,
     LLMUsageRow, ModelUsageRow, StrategyRunRow, VideoProductionRow, WorkflowRunRow,
     YouTubeConnectionRow, YouTubeOAuthStateRow, YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
 )
@@ -33,7 +34,7 @@ def health() -> Health:
 def readiness(response: Response, session: DatabaseSession) -> Readiness:
     try:
         row = session.get(ChannelConfigRow, 1)
-        if row is not None:
+        if row is not None and session.get(AutomationSettingsRow, 1) is not None:
             ChannelSettings.model_validate(row.settings)
             session.execute(select(WorkflowRunRow).where(False)).close()
             session.execute(select(ModelUsageRow).where(False)).close()
@@ -42,6 +43,7 @@ def readiness(response: Response, session: DatabaseSession) -> Readiness:
             for table in (
                 YouTubeConnectionRow, YouTubeOAuthStateRow, YouTubePublicationRow, YouTubeUploadRow,
                 YouTubeUploadEventRow, AnalyticsSnapshotRow, AnalyticsCooldownRow, StrategyRunRow, DashboardRevisionRequestRow,
+                AutomationRunRow,
             ):
                 session.execute(select(table).where(False)).close()
             return Readiness(status="ready")

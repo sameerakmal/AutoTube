@@ -181,3 +181,33 @@ class DashboardRevisionRequestRow(Base):
     revision: Mapped[int] = mapped_column(primary_key=True)
     note: Mapped[str] = mapped_column(String(400))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AutomationSettingsRow(Base):
+    __tablename__ = "automation_settings"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_automation_settings_singleton"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    enabled: Mapped[bool] = mapped_column(server_default=false())
+    local_time: Mapped[str] = mapped_column(String(5), server_default="09:00")
+    timezone: Mapped[str] = mapped_column(String(64), server_default="Asia/Kolkata")
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AutomationRunRow(Base):
+    __tablename__ = "automation_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # Also the research run ID.
+    day: Mapped[date] = mapped_column(unique=True)
+    timezone: Mapped[str] = mapped_column(String(64))
+    trigger: Mapped[str] = mapped_column(String(16))
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    status: Mapped[str] = mapped_column(String(24))
+    stage: Mapped[str] = mapped_column(String(32))
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    resources: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))

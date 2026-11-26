@@ -1,17 +1,20 @@
+from asyncio import to_thread
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from threading import Thread
 
-from httpx import BaseTransport
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from httpx import BaseTransport
 
 from app.agents.provider import ResearchProblem
 from app.api import dashboard, dashboard_auth, settings, system, youtube
 from app.core.config import BACKEND_DIR, AppConfig
 from app.core.youtube_logging import install_youtube_log_redaction
 from app.database.session import create_database_engine
+from app.services.automation import Scheduler
 from app.services.dashboard_jobs import BackgroundJobs
 from app.tools.video_tools import VideoProblem
 from app.tools.youtube import YouTubeProblem
@@ -19,6 +22,7 @@ from app.tools.youtube import YouTubeProblem
 
 def create_app(config: AppConfig | None = None, *, youtube_transport: BaseTransport | None = None) -> FastAPI:
     install_youtube_log_redaction()
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.config = config if config is not None else AppConfig()
@@ -27,9 +31,16 @@ def create_app(config: AppConfig | None = None, *, youtube_transport: BaseTransp
         application.state.youtube_transport = youtube_transport
         application.state.dashboard_sessions = dashboard_auth.DashboardSessions()
         application.state.dashboard_jobs = BackgroundJobs()
+        scheduler = Scheduler(engine, application.state.config, youtube_transport)
+        application.state.scheduler = scheduler
+        worker = Thread(target=scheduler.serve, name="autotube-scheduler", daemon=True)
+        worker.start()
         try:
             yield
         finally:
+            scheduler.stop.set()
+            scheduler.wake.set()
+            await to_thread(worker.join)
             engine.dispose()
 
     application = FastAPI(title="AutoTube AI", version="0.1.0", lifespan=lifespan)

@@ -4,21 +4,26 @@ import sqlite3
 import sys
 from pathlib import Path
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.agents.provider import ResearchProblem
+from app.agents.provider import ResearchProblem, utc_now
 from app.api.youtube import google_client
 from app.core.config import AppConfig
+from app.core.execution import media_lock, workspace_lock
 from app.core.youtube_logging import install_youtube_log_redaction
 from app.database.session import create_database_engine
 from app.graph.state import RunStatus
-from app.models.database import StrategyRunRow
+from app.models.database import AutomationRunRow, AutomationSettingsRow, StrategyRunRow
 from app.schemas.research import ResearchMode
 from app.services.analytics_reports import performance_report
+from app.services.automation import Scheduler, daily_slot, open_run
+from app.services.dashboard_jobs import dispatch_path, production_id
+from app.services.maintenance import backup, prune_temporary_artifacts, restore
 from app.services.research_runs import ResearchRunner
 from app.services.strategies import decide_strategy, propose_strategy, read_strategy, strategy_view
 from app.services.video_runs import VideoRunner
@@ -70,6 +75,9 @@ def main() -> int:
     demo.add_argument("--live-media", action="store_true", help="Use live media APIs with the offline fixture script")
     for command in ("video-resume", "video-inspect", "video-rerender"):
         commands.add_parser(command).add_argument("run_id", type=UUID)
+    commands.add_parser("backup", help="Back up workspace SQLite databases offline").add_argument("directory", type=Path)
+    commands.add_parser("restore", help="Restore a backup to empty SQLite paths offline").add_argument("directory", type=Path)
+    commands.add_parser("prune-temporary", help="Remove expired scratch files")
     args = parser.parse_args()
 
     config = AppConfig()
@@ -78,6 +86,37 @@ def main() -> int:
     video_runner = VideoRunner(engine, config)
     run_id = getattr(args, "run_id", None)
     try:
+        if args.command in {"backup", "restore"}:
+            action = backup if args.command == "backup" else restore
+            try:
+                action(config, args.directory)
+            except (ValueError, KeyError, OSError, sqlite3.Error) as problem:
+                print(f"Workspace maintenance failed: {problem}", file=sys.stderr)
+                return 1
+            print(args.directory)
+            return 0
+        if args.command == "prune-temporary":
+            print(prune_temporary_artifacts(config, utc_now()))
+            return 0
+        if args.command in {"resume", "video-resume", "video"}:
+            parent = args.research_id if args.command == "video" else run_id
+            if args.command == "video-resume":
+                with Session(engine) as session:
+                    parent = UUID(video_runner.row(session, run_id).research_run_id)
+                if production_id(parent) != run_id:
+                    parent = None
+            with Session(engine) as session:
+                scheduled = parent is not None and session.get(AutomationRunRow, str(parent)) is not None
+            if scheduled:
+                if args.command == "video":
+                    raise ResearchProblem("scheduled_run", "Recover this workflow through Automation in the dashboard.")
+                scheduler = Scheduler(engine, config)
+                scheduler.recover(parent)
+                scheduler.tick()
+                with Session(engine) as session:
+                    status = session.get(AutomationRunRow, str(parent)).status
+                print(json.dumps({"id": str(parent), "status": status}))
+                return 0 if status == "succeeded" else 2
         if args.command == "analytics-collect":
             with google_client() as client:
                 result = YouTubeAnalytics(YouTubeOAuth(engine, config, client)).collect(args.video_id)
@@ -135,9 +174,14 @@ def main() -> int:
             state = video_runner.load(run_id) if args.command == "video-inspect" else video_runner.resume(run_id)
         else:
             if args.command == "run":
-                run_id = runner.create(
-                    ResearchMode.OFFLINE if args.dry_run else ResearchMode.LIVE, strategy_id=args.strategy,
-                )
+                if args.live:
+                    with media_lock(config), workspace_lock(dispatch_path(config)), Session(engine) as session:
+                        schedule = session.get(AutomationSettingsRow, 1)
+                        if open_run(session) or daily_slot(session, ZoneInfo(schedule.timezone), utc_now()):
+                            raise ResearchProblem("daily_short_limit", "The automation slot already has a workflow.")
+                        run_id = runner.create(ResearchMode.LIVE, strategy_id=args.strategy)
+                else:
+                    run_id = runner.create(ResearchMode.OFFLINE, strategy_id=args.strategy)
                 print(f"Research run {run_id}", file=sys.stderr, flush=True)
             state = runner.load(run_id) if args.command == "inspect" else runner.resume(run_id)
         print(state.model_dump_json(indent=2))

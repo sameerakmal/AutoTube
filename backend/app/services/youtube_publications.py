@@ -156,8 +156,8 @@ class Publications:
                 raise YouTubeProblem("video_not_ready", "A completed, verified video is required.", 404)
             return safe_artifact(self.config, video_id, video.video_path)
 
-    def generate(self, video: VideoState) -> tuple[YouTubeMetadata, str]:
-        if video.inputs.mode is ResearchMode.LIVE and configured_providers(self.config):
+    def generate(self, video: VideoState, *, allow_model: bool = True) -> tuple[YouTubeMetadata, str]:
+        if allow_model and video.inputs.mode is ResearchMode.LIVE and configured_providers(self.config):
             model = build_model(
                 self.config, self.client, video.inputs.settings.retry_limit,
                 partial(reserve_model_request, self.engine, video.run_id, video=True),
@@ -203,7 +203,7 @@ class Publications:
             row.status = PublicationStatus.APPROVED if accepted.approved else PublicationStatus.REJECTED
             row.updated_at = utc_now()
 
-    def prepare(self, video_id: UUID) -> PublicationView:
+    def prepare(self, video_id: UUID, *, allow_model: bool = True) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
             row = session.get(YouTubePublicationRow, str(video_id))
             if row is None:
@@ -215,7 +215,7 @@ class Publications:
                     raise YouTubeProblem("video_not_ready", "The verified production checkpoint is unavailable.", 404) from None
                 if not video.quality or not video.quality.passed:
                     raise YouTubeProblem("video_not_ready", "The production must pass video quality checks.")
-                metadata, provider = self.generate(video)
+                metadata, provider = self.generate(video) if allow_model else self.generate(video, allow_model=False)
                 if any(asset.credit.provider == "cloudflare" for asset in video.media):
                     metadata.contains_synthetic_media = True
                 references, credits, disclosure = provenance(video)

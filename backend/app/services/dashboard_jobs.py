@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from app.agents.provider import ResearchProblem, utc_now
 from app.api.youtube import google_client
 from app.core.config import AppConfig
+from app.core.execution import media_lock
 from app.graph.state import RunStatus
-from app.models.database import VideoProductionRow, WorkflowRunRow
+from app.models.database import AutomationRunRow, AutomationSettingsRow, VideoProductionRow, WorkflowRunRow
 from app.schemas.research import ResearchMode
 from app.services.research_runs import TERMINAL, ResearchRunner, read_channel_settings, workspace_lock
 from app.services.video_runs import VideoRunner
@@ -37,6 +38,8 @@ def dispatch_path(config: AppConfig) -> Path:
 
 def start(engine: Engine, config: AppConfig, run_id: UUID, topic: str | None, strategy: UUID | None) -> UUID:
     with workspace_lock(dispatch_path(config)), Session(engine) as session:
+        if session.get(AutomationRunRow, str(run_id)):
+            raise YouTubeProblem("request_conflict", "Use Automation to recover the scheduled workflow.", 409)
         existing = session.get(WorkflowRunRow, str(run_id))
         if existing:
             saved_strategy = existing.strategy.get("strategy_id") if existing.strategy else None
@@ -46,6 +49,12 @@ def start(engine: Engine, config: AppConfig, run_id: UUID, topic: str | None, st
                 raise YouTubeProblem("request_conflict", "This request ID belongs to a different generation request.", 409)
             return run_id
         settings = read_channel_settings(session)
+        automation = session.get(AutomationSettingsRow, 1)
+        if automation:
+            from app.services.automation import daily_slot, open_run
+
+            if open_run(session) or daily_slot(session, ZoneInfo(automation.timezone), utc_now()):
+                raise YouTubeProblem("daily_short_limit", "Today's automation slot already has a workflow.", 409)
         tz = ZoneInfo(settings.timezone)
         midnight = datetime.combine(utc_now().astimezone(tz).date(), time.min, tz).astimezone(UTC)
         launched = session.scalar(select(func.count()).select_from(WorkflowRunRow).where(
@@ -68,26 +77,39 @@ def record_dispatch_error(engine: Engine, run_id: UUID, code: str | None, messag
         session.commit()
 
 
+def advance(engine: Engine, config: AppConfig, transport, run_id: UUID, progress=lambda _stage: None,
+            *, allow_metadata_model: bool = True):
+    progress("research")
+    research = ResearchRunner(engine, config).resume(run_id)
+    if research.status is not RunStatus.SUCCEEDED:
+        return research
+    progress("production")
+    runner = VideoRunner(engine, config)
+    video_id = production_id(run_id)
+    with Session(engine) as session:
+        exists = session.get(VideoProductionRow, str(video_id)) is not None
+    if not exists:
+        runner.create(run_id, use_live_media=True, run_id=video_id)
+    video = runner.resume(video_id)
+    if video.status is RunStatus.SUCCEEDED:
+        progress("approval_queue")
+        with google_client(transport) as client:
+            publications = Publications(engine, config, client)
+            if allow_metadata_model:
+                publications.prepare(video_id)
+            else:
+                publications.prepare(video_id, allow_model=False)
+    return video
+
+
 def execute(engine: Engine, config: AppConfig, transport, run_id: UUID) -> None:
     try:
-        with workspace_lock(dispatch_path(config).with_suffix(".dashboard-worker")):
+        with media_lock(config):
             with Session(engine) as session:
                 research_row = session.get(WorkflowRunRow, str(run_id))
                 research_row.dashboard_error = None
                 session.commit()
-            research = ResearchRunner(engine, config).resume(run_id)
-            if research.status is not RunStatus.SUCCEEDED:
-                return
-            runner = VideoRunner(engine, config)
-            video_id = production_id(run_id)
-            with Session(engine) as session:
-                exists = session.get(VideoProductionRow, str(video_id)) is not None
-            if not exists:
-                runner.create(run_id, use_live_media=True, run_id=video_id)
-            video = runner.resume(video_id)
-            if video.status is RunStatus.SUCCEEDED:
-                with google_client(transport) as client:
-                    Publications(engine, config, client).prepare(video_id)
+            advance(engine, config, transport, run_id)
     except (ResearchProblem, VideoProblem, YouTubeProblem) as problem:
         retryable = (
             getattr(problem, "pause", False) or getattr(problem, "retryable", False)

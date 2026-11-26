@@ -43,6 +43,12 @@ class AppConfig(BaseSettings):
     pixabay_api_key: SecretStr | None = None
     video_checkpoint_path: Path = BACKEND_DIR / "video-checkpoints.db"
     video_output_dir: Path = BACKEND_DIR.parent / "output" / "videos"
+    automation_poll_seconds: int = Field(default=30, ge=1, le=300)
+    minimum_free_disk_mib: int = Field(default=1024, ge=0)
+    temporary_artifact_retention_days: int = Field(default=7, ge=1)
+    log_dir: Path = BACKEND_DIR.parent / "output" / "logs"
+    log_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024)
+    log_backups: int = Field(default=4, ge=1, le=20)
     kokoro_model_path: Path = BACKEND_DIR.parent / ".tools/kokoro/kokoro-v1.0.onnx"
     kokoro_voices_path: Path = BACKEND_DIR.parent / ".tools/kokoro/voices-v1.0.bin"
     ffmpeg: str = Field(default_factory=lambda: media_executable("ffmpeg"))

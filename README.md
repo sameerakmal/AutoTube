@@ -243,6 +243,18 @@ npm --prefix frontend run test
 npm --prefix frontend run build
 ```
 
+## Daily automation
+
+Open **Automation** in the dashboard to configure a daily execution time and IANA time zone. A fresh database starts disabled at 09:00 Asia/Kolkata. Enabling or changing the schedule applies from the next eligible wall-clock slot. **Run now** can reserve today's slot while the schedule is disabled. A repeated request returns the existing slot. Use **Recover workflow** when a saved run is eligible.
+
+The schedule makes one Short at a time. It coalesces missed slots after sleep, shutdown, or service interruption, and prefers a checkpointed retry to launching fresh production. Retries are limited to three total attempts, with 60-second then 120-second minimum waits. Provider cooldowns can extend those waits. An exhausted shared request budget pauses until the next UTC day. Disabling the schedule pauses automatic starts and retries. An accepted manual run or a running attempt can still finish.
+
+Scheduled workflows use the Analytics Agent's stored YouTube snapshots and the latest eligible, unused approved recommendation. When none is available, the Strategy Agent can leave a new draft for review and the regular research pipeline proceeds with source-backed topic selection. Research and the critic gate the script. Visual Director, Cloudflare or local illustrations, Kokoro, FFmpeg, and QA produce the review artifact. Successful videos enter the revision-bound Approval Queue with private visibility and an undecided approval. Both YouTube upload switches remain disabled.
+
+The dashboard shows the next slot or retry, recent results, checkpoint links, duration, local resource use, the shared daily request ledger, and Cloudflare's 9,000-Neuron daily budget. Automated analytics reads local snapshots to avoid quota calls. Local MFLUX remains disabled.
+
+See [deployment and recovery](docs/deployment.md) for the macOS login service, backups, log rotation, safe scratch retention, Docker setup, and verified free-hosting limits.
+
 ## Verification
 
 Run the tests from `backend/`.

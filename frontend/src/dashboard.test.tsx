@@ -138,3 +138,49 @@ describe('operator dashboard', () => {
     expect(screen.queryByText('Synthetic sample should be hidden')).toBeNull()
   })
 })
+
+describe('daily automation', () => {
+  it('saves a schedule, displays real retry state and requests recovery', async () => {
+    let schedule = { enabled: false, local_time: '09:00', timezone: 'Asia/Kolkata' }
+    const execution = {
+      id: 'daily-run', day: '2026-11-26', timezone: 'Asia/Kolkata', trigger: 'scheduled',
+      status: 'retry_wait', stage: 'collect_evidence', attempts: 1, scheduled_for: time, attempted_at: time,
+      retry_at: time, research_id: 'daily-run', eligible_recovery: true,
+      error: { code: 'provider_quota', message: 'The provider is cooling down.' },
+    }
+    const fetch = mount('/automation', (path, init) => {
+      if (path === '/dashboard/session') return response({ authenticated: true })
+      if (path === '/dashboard/settings') return response(settings)
+      if (path === '/dashboard/automation/run' || path.endsWith('/daily-run/recover')) return response({ id: 'daily-run' }, 202)
+      if (path === '/dashboard/automation') {
+        if (init?.method === 'PUT') {
+          schedule = JSON.parse(String(init.body))
+          return new Response(null, { status: 204 })
+        }
+        return response({
+          ...schedule, next_execution: schedule.enabled ? time : null, last_execution: execution,
+          max_attempts: 3, active: false, history: [execution],
+        })
+      }
+      return response({}, 404)
+    })
+    expect(await screen.findByText('The provider is cooling down.')).toBeTruthy()
+    const enabled = screen.getByRole<HTMLInputElement>('checkbox', { name: /Daily automation/ })
+    expect(enabled.checked).toBe(false)
+    fireEvent.click(enabled)
+    fireEvent.change(screen.getByLabelText('Execution time'), { target: { value: '21:15' } })
+    fireEvent.change(screen.getByLabelText('IANA time zone'), { target: { value: 'Europe/London' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/automation', expect.objectContaining({
+      method: 'PUT', body: '{"enabled":true,"local_time":"21:15","timezone":"Europe/London"}',
+    })))
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/automation/run', expect.objectContaining({ method: 'POST' })))
+    fireEvent.click(screen.getByRole('button', { name: 'Recover workflow' }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/automation/daily-run/recover',
+      expect.objectContaining({ method: 'POST' })))
+    expect(await screen.findByText('Recovery queued.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'View workflow' }).getAttribute('href')).toBe('/pipeline/daily-run')
+    expect(screen.getByText('Shared external requests')).toBeTruthy()
+  })
+})

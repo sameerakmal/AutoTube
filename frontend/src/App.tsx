@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, Clapperboard, Film, GitBranch, LayoutDashboard, ListChecks, LogOut, Menu,
-  Play, Settings as SettingsIcon, Sparkles, X } from 'lucide-react'
+  Play, Timer, Settings as SettingsIcon, Sparkles, X } from 'lucide-react'
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { api, sessionPath, useData } from './api'
 import type { Session } from './api'
@@ -13,6 +13,7 @@ import { StudioPage } from './Studio'
 import { ApprovalsPage } from './Approvals'
 import { LibraryPage } from './Library'
 import { StrategyPage } from './Strategy'
+import { AutomationPage } from './Automation'
 
 const Analytics = lazy(() => import('./Analytics'))
 const navigation = [
@@ -23,6 +24,7 @@ const navigation = [
   { path: '/library', name: 'Video Library', icon: Film },
   { path: '/analytics', name: 'Analytics', icon: BarChart3 },
   { path: '/strategy', name: 'AI Strategy', icon: Sparkles },
+  { path: '/automation', name: 'Automation', icon: Timer },
   { path: '/settings', name: 'Settings', icon: SettingsIcon },
 ]
 
@@ -110,6 +112,7 @@ function Workspace() {
           <Route path="library/:videoId?" element={<LibraryPage />} />
           <Route path="analytics" element={<Analytics />} />
           <Route path="strategy" element={<StrategyPage />} />
+          <Route path="automation" element={<AutomationPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Heading title="Page unavailable" description="Choose a page from the workspace navigation." />} />
         </Routes></Suspense>

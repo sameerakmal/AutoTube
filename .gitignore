@@ -11,6 +11,7 @@ __pycache__/
 *.db-shm
 *.db-wal
 *.db.lock
+*.dashboard-dispatch.lock
 /output/
 
 /frontend/node_modules/

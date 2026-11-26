@@ -183,14 +183,18 @@ def strategy_view(session: Session, row: StrategyRunRow) -> StrategyView:
     )
 
 
-def propose_strategy(engine: Engine, config: AppConfig, client: httpx.Client) -> StrategyView:
+def propose_strategy(engine: Engine, config: AppConfig, client: httpx.Client, *,
+                     strategy_id: UUID | None = None, report: PerformanceReport | None = None) -> StrategyView:
     with publication_lock(config):
         with Session(engine) as session:
+            if strategy_id and (saved := session.get(StrategyRunRow, str(strategy_id))):
+                return strategy_view(session, saved)
             settings = read_channel_settings(session)
             titles, families = recent_editorial(session)
             connection = session.get(YouTubeConnectionRow, 1)
             channel = connection.channel_id if connection and connection.encrypted_tokens else None
-        report = performance_report(engine, config)
+        if report is None:
+            report = performance_report(engine, config)
         provider, reason = "local", "live_setup"
         ideas = []
 
@@ -230,7 +234,7 @@ def propose_strategy(engine: Engine, config: AppConfig, client: httpx.Client) ->
             raise ResearchProblem("strategy_no_ideas", "No distinct eligible directions fit the current settings.")
         with Session(engine) as session:
             row = StrategyRunRow(
-                id=str(uuid4()), channel_id=channel if evidence else None,
+                id=str(strategy_id or uuid4()), channel_id=channel if evidence else None,
                 provider=provider, reason=reason or ("insufficient_analytics" if not evidence else None),
                 recommendations=[item.model_dump(mode="json") for item in chosen],
                 evidence={"snapshot_ids": list(evidence)} if evidence else {},
