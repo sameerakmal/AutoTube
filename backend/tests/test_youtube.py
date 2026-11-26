@@ -61,6 +61,7 @@ class MockGoogle:
         self.interrupt_after_first = False
         self.interrupt_probe_once = False
         self.ambiguous_final = False
+        self.full_range_without_receipt = False
         self.show_missing = False
         self.quota = False
         self.metadata_calls = 0
@@ -152,6 +153,8 @@ class MockGoogle:
         if self.acknowledged == size:
             if self.ambiguous_final:
                 raise httpx.ReadTimeout("mock final receipt lost")
+            if self.full_range_without_receipt:
+                return httpx.Response(308, headers={"Range": f"bytes=0-{size - 1}"})
             return httpx.Response(201, json=self.receipt())
         return httpx.Response(308, headers={"Range": f"bytes=0-{self.acknowledged - 1}"})
 
@@ -433,6 +436,26 @@ def test_ambiguous_final_upload_reconciles_without_a_second_insert(setup):
     assert google.starts == 1 and len(google.ranges) == 1
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_full_308_range_without_receipt_reconciles_without_resending(setup, resume):
+    client, google, _, make_video = setup
+    google.full_range_without_receipt = True
+    google.interrupt_after_first = resume
+    google.show_missing = True
+    connect(client, google)
+    video_id = make_video()
+    revision = ready_for_upload(client, video_id)
+    assert publish(client, video_id, revision).status_code == 202
+    if resume:
+        assert publication(client, video_id)["status"] == "paused"
+        assert publish(client, video_id, revision).status_code == 202
+    assert publication(client, video_id)["status"] == "needs_reconciliation"
+    google.show_missing = False
+    assert publish(client, video_id, revision).status_code == 202
+    assert publication(client, video_id)["upload"]["youtube_video_id"] == VIDEO
+    assert google.starts == 1 and len(google.ranges) == 1
+
+
 def test_quota_pauses_and_retries_private_upload(setup):
     client, google, _, make_video = setup
     connect(client, google)
@@ -649,6 +672,7 @@ def test_dashboard_analytics_returns_verified_history_with_zero_and_missing_metr
     with Session(client.app.state.engine) as session:
         session.add(YouTubeUploadRow(video_id=str(video), channel_id=CHANNEL, artifact_sha256="0" * 64,
                                      marker="mock-receipt", youtube_video_id=VIDEO, actual_visibility="private"))
+        session.flush()
         session.add(AnalyticsSnapshotRow(
             id=str(snapshot.id), video_id=str(video), channel_id=CHANNEL,
             collected_at=snapshot.collected_at, result=snapshot.model_dump(mode="json"),

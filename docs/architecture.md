@@ -1,6 +1,6 @@
 # Architecture
 
-AutoTube supports one channel in its first release. The backend owns channel settings and run records. The workflow will orchestrate generation separately so a future CLI and API can trigger the same logic.
+AutoTube supports one channel in its first release. The backend owns channel settings and run records. The CLI and API trigger the same workflow services.
 
 ## Phase 1 decisions
 
@@ -22,7 +22,7 @@ See the [LangGraph persistence documentation](https://docs.langchain.com/oss/pyt
 
 - **Workflow boundary.** A production run takes a snapshot of an evaluated research result. It has its own LangGraph checkpoint and an indexed database relationship to the research run. The production row stores progress and points to the verified export, while the checkpoint retains scene assets, cues, QA results, and recovery decisions. A shared request counter reserves budget before live media catalog, narration fallback, or model calls. Cached catalog responses and original illustrations remain available when the media request budget is exhausted.
 - **Visuals.** The selector searches Commons, NASA for relevant topics, and optional Openverse, Pexels, and Pixabay catalogs. It checks rights evidence per asset, caches catalog responses and validated files, and honors provider cooldowns. Pillow supplies an original interstitial when the scene lacks cleared media. FFmpeg frames stills with pan and zoom, crossfades the scenes, and renders the narration and captions. Source, license, and attribution records accompany the export.
-- **Audio and timing.** Kokoro generates individual caption phrases, and the renderer measures their PCM offsets before joining them. A small timing mismatch can be recovered by pitch-preserving retiming with new cue offsets. Larger mismatches route to an evidence-checked script revision when live Gemini is configured.
+- **Audio and timing.** Kokoro generates individual caption phrases, and the renderer measures their PCM offsets before joining them. A small timing mismatch can be recovered by pitch-preserving retiming with new cue offsets. Larger mismatches route to an evidence-checked script revision when a confirmed live model is configured.
 - **Render and QA.** FFmpeg animates scenes and burns timed captions in a fixed vertical profile. FFprobe verifies encoding and duration. A full decode, black-frame detection, audio quantification, and waveform matching run before the candidate is promoted to the final MP4. The graph retains completed work when it can recover a missing input or change the transition strategy.
 
 ## Phase 4 decisions
@@ -48,7 +48,7 @@ See the [LangGraph persistence documentation](https://docs.langchain.com/oss/pyt
 
 ## Phase 6 decisions
 
-- **Frontend and API.** React Router exposes eight dashboard pages. TanStack Query polls workflow and publication reads while their screens are open. Recharts plots timestamped YouTube snapshots with missing values left as gaps. Vite proxies the same-origin API in development. FastAPI serves the production assets and dashboard routes from `frontend/dist`. The dashboard uses the same output directories and runner services as the CLI.
+- **Frontend and API.** React Router exposes nine dashboard pages. TanStack Query polls workflow and publication reads while their screens are open. Recharts plots timestamped YouTube snapshots with missing values left as gaps. Vite proxies the same-origin API in development. FastAPI serves the production assets and dashboard routes from `frontend/dist`. The dashboard uses the same output directories and runner services as the CLI.
 - **Operator session.** A distinct server-configured dashboard password exchanges for a random opaque HttpOnly, SameSite=Strict cookie. It has an eight-hour lifetime, is Secure over HTTPS, and is revoked on sign-out. The single local server stores session digests in memory. Cookie-authenticated mutations check the request origin and a custom header. Dashboard sessions cover dashboard and video operations and YouTube status reads. The admin bearer remains the authorization mechanism for general channel settings and YouTube OAuth operations. Protected dashboard and video responses disable caching.
 - **Execution and recovery.** Migration `0007_dashboard` stores optional manual topics, dashboard run markers and dispatch errors, and revision-request notes. Dashboard start IDs are idempotent. The workspace lock serializes start admission and a deterministic production ID links a dashboard research run to one primary video. Server background tasks call the existing runners, which continue writing synchronous LangGraph checkpoints and preserving budget reservations. A process restart clears active jobs. Operators can resume eligible runs from durable inputs and checkpoints. Dashboard generation admission is limited to one live research launch per channel-local day, including existing CLI starts visible at admission time.
 - **Review and upload.** A review preview identifies the exact current revision and verifies the artifact hash and size before serving range requests. Review decisions use the existing publication lock and checkpoint. A revision request records a rejection and the editorial note. Replacing a video calls the existing supersession guard and requires a distinct, QA-passed render with the same reviewed script. A dashboard cookie can authorize only a private, unscheduled upload, independently of server visibility settings. Approval, channel binding, upload enablement, explicit confirmation, reconciliation and duplicate checks remain server-side.
@@ -60,3 +60,60 @@ See the [LangGraph persistence documentation](https://docs.langchain.com/oss/pyt
 - **Production and recovery.** The scheduled execution UUID is the research ID and deterministically identifies the primary production and any strategy draft. The Analytics Agent uses persisted snapshots. Strategy consumes an eligible unused human-approved recommendation or drafts a separate recommendation for review. Topic selection excludes previously completed normalized titles and checks similarity against recent runs. Existing synchronous research, media, and review checkpoints drive retries. Cached visual assets, narration, captions, and verified exports are reused. Local draft metadata lets a finished QA-passed Short reach the Approval Queue after LLM quota runs out. The scheduler has no approval or upload step.
 - **Concurrency and quotas.** A host-local advisory media lock covers the scheduled chain, dashboard jobs, and research and video runner entry points. The kernel releases the descriptor on process exit, including FFmpeg's inherited descriptor. A durable running attempt can be reclaimed after interrupted execution within the three-attempt cap. Recovery respects the recorded Retry-After value, exponential backoff, and the next UTC shared-budget reset. The existing Cloudflare ledger keeps its 9,000-Neuron ceiling. Provider-specific circuits and YouTube analytics collection cooldowns retain their existing safeguards. The scheduler does not poll remote APIs for analytics or health.
 - **Operations.** SQLite keeps the schedule, history, elapsed and active durations, CPU and peak process RSS counters, and artifact sizes. The managed launcher uses one server worker, rotating local logs, and synchronous migration. SQLite backups capture committed WAL state and can restore into empty paths. Retention only removes expired known scratch files. See [deployment and recovery](deployment.md) for the macOS service, storage layout, and cloud limitations.
+
+## Current system map
+
+```mermaid
+flowchart LR
+    User["Operator"] --> Browser["React dashboard"]
+    Browser --> FastAPI["FastAPI and same-origin session"]
+    CLI["CLI"] --> Runners["Research, Video and Publications services"]
+    FastAPI --> Runners
+    FastAPI --> Schedule["Schedule and durable daily journal"]
+    Schedule --> Runners
+    Runners --> Runs[("SQLAlchemy / Alembic application DB")]
+    Runners --> LangGraph["Research, video and review graphs"]
+    LangGraph --> Checkpoints[("Independent SQLite checkpoint stores")]
+    LangGraph --> Media["Local Kokoro, Pillow, FFmpeg and artifacts"]
+    LangGraph --> Feeds["Approved NASA feeds"]
+    LangGraph --> LLM["Groq / Gemini JSON schemas"]
+    LangGraph --> Images["Cloudflare Workers AI"]
+    Images --- Ledger[("Neuron reservations")]
+    Runners --> YouTube["OAuth, resumable upload, verified receipts"]
+    YouTube --> Analytics["Stored analytics snapshots"]
+    Analytics --> Strategy["Descriptive cohorts and strategy hypotheses"]
+    Strategy -->|Operator-approved direction| Runners
+```
+
+## Agent decision boundaries
+
+```mermaid
+flowchart TD
+    Start["Channel settings and optional approved strategy"] --> Select["Research model proposes topics"]
+    Select --> Filter["Application ranks eligible topics"]
+    Filter --> Gather["Evidence model proposes excerpts"]
+    Gather --> Verify{"Verbatim evidence check"}
+    Verify -->|Insufficient and retry available| Gather
+    Verify -->|Exhausted| Failed["Record failure"]
+    Verify -->|Pass| Draft["Script model drafts with citations"]
+    Draft --> Critic["Critic evaluates claim support"]
+    Critic --> Gate{"Evidence and script gate"}
+    Gate -->|Evidence contradiction| Gather
+    Gate -->|Script rejection| Draft
+    Gate -->|Pass| Shots["Visual Director proposes shots"]
+    Gate -->|Exhausted| Failed
+    Shots --> Media["Cloudflare or local images"]
+    Media --> Narrate["Kokoro and timed captions"]
+    Narrate -->|Small duration mismatch| Narrate
+    Narrate -->|Large mismatch with live model| Draft
+    Narrate --> Render["Render candidate"]
+    Render --> QA{"Decode, media and sync QA"}
+    QA -->|Recoverable issue| Render
+    QA -->|Pass| Review{"Human review interrupt"}
+    Review -->|Request revision| Shots
+    Review -->|Approve| Consent["Separate explicit upload authorization"]
+```
+
+A pause keeps the workflow thread and pending stage. The application DB is authoritative for external side effects, including reservations, approvals and upload receipts. Checkpoint replay restores production inputs and intermediate decisions. File promotion, durable counters, uniqueness constraints and workspace locks cover different failure windows. Keep all database files and the original artifact paths together for recovery. Phase 8 enabled declared foreign keys on every application SQLite connection and routed full upload acknowledgements without a receipt to marker reconciliation.
+
+The elapsed-time scheduler, RSS fetcher, quota reservations, fallback rules, and renderer use fixed application logic. The model determines candidate topics, excerpts, script wording, critique, visual prompts, and optional strategy drafts through typed responses. The domain and recovery details are summarized in the [evaluation](evaluation.md).

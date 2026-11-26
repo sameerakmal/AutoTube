@@ -11,6 +11,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api import settings
@@ -40,6 +41,18 @@ def test_system_endpoints_after_migration(client):
     response = client.get(f"{API}/readiness")
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
+
+
+def test_sqlite_rejects_production_without_parent_workflow(migrated_database, database_url):
+    engine = create_database_engine(database_url)
+    try:
+        with engine.begin() as connection, pytest.raises(IntegrityError, match="FOREIGN KEY"):
+            connection.execute(text(
+                "INSERT INTO video_productions (id, research_run_id, status, stage, input_data) "
+                "VALUES ('fixture-production', 'missing-research', 'queued', 'select_media', '{}')"
+            ))
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("database_name", ["autotube.db", "missing-directory/autotube.db"])

@@ -1,0 +1,343 @@
+{
+  "date": "2026-11-26",
+  "classification": {
+    "paired": "Synthetic research and visual provider receipts, real local media and wall timings",
+    "local": "Synthetic research responses, real local media, resource counters and wall timings",
+    "cli": "Offline research fixture and real end-to-end CLI rendering"
+  },
+  "ffmpeg": "9.1",
+  "onnxruntime": "1.32.0",
+  "pillow": "13.0.0",
+  "paired": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "python": "3.12.16",
+    "research": {
+      "clean": {
+        "fixed": {
+          "status": "succeeded",
+          "topic": "Why the Moon changes shape in the sky",
+          "claims_supported": 2,
+          "claims_total": 2,
+          "sources_cited": 2,
+          "sources_available": 2,
+          "script_rubric": {
+            "question_hook": true,
+            "at_least_two_distinct_scenes": true,
+            "closing_invitation": true,
+            "estimated_duration_in_range": true
+          },
+          "critic_score": 92,
+          "script_qa_passed": true,
+          "drafts": 1,
+          "errors": [],
+          "median_seconds": 0.00142,
+          "seconds": [
+            0.00543,
+            0.00153,
+            0.00142,
+            0.00138,
+            0.00138
+          ],
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 4,
+              "input_tokens": 3300,
+              "output_tokens": 830
+            }
+          },
+          "real_api_cost_usd": 0
+        },
+        "langgraph": {
+          "status": "succeeded",
+          "topic": "Why the Moon changes shape in the sky",
+          "claims_supported": 2,
+          "claims_total": 2,
+          "sources_cited": 2,
+          "sources_available": 2,
+          "script_rubric": {
+            "question_hook": true,
+            "at_least_two_distinct_scenes": true,
+            "closing_invitation": true,
+            "estimated_duration_in_range": true
+          },
+          "critic_score": 92,
+          "script_qa_passed": true,
+          "drafts": 1,
+          "errors": [],
+          "median_seconds": 0.0043,
+          "seconds": [
+            0.00632,
+            0.00408,
+            0.02709,
+            0.0043,
+            0.00399
+          ],
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 4,
+              "input_tokens": 3300,
+              "output_tokens": 830
+            }
+          },
+          "real_api_cost_usd": 0
+        }
+      },
+      "unsupported_hook": {
+        "fixed": {
+          "status": "failed",
+          "topic": "Why the Moon changes shape in the sky",
+          "claims_supported": 2,
+          "claims_total": 3,
+          "sources_cited": 2,
+          "sources_available": 2,
+          "script_rubric": {
+            "question_hook": false,
+            "at_least_two_distinct_scenes": true,
+            "closing_invitation": true,
+            "estimated_duration_in_range": true
+          },
+          "critic_score": 92,
+          "script_qa_passed": false,
+          "drafts": 1,
+          "errors": [
+            "script_rejected"
+          ],
+          "median_seconds": 0.00139,
+          "seconds": [
+            0.00153,
+            0.00145,
+            0.00139,
+            0.00136,
+            0.00137
+          ],
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 4,
+              "input_tokens": 3300,
+              "output_tokens": 830
+            }
+          },
+          "real_api_cost_usd": 0
+        },
+        "langgraph": {
+          "status": "succeeded",
+          "topic": "Why the Moon changes shape in the sky",
+          "claims_supported": 2,
+          "claims_total": 2,
+          "sources_cited": 2,
+          "sources_available": 2,
+          "script_rubric": {
+            "question_hook": true,
+            "at_least_two_distinct_scenes": true,
+            "closing_invitation": true,
+            "estimated_duration_in_range": true
+          },
+          "critic_score": 92,
+          "script_qa_passed": true,
+          "drafts": 2,
+          "errors": [],
+          "median_seconds": 0.00547,
+          "seconds": [
+            0.00613,
+            0.00523,
+            0.00567,
+            0.00547,
+            0.00545
+          ],
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 6,
+              "input_tokens": 5150,
+              "output_tokens": 1360
+            }
+          },
+          "real_api_cost_usd": 0
+        }
+      }
+    },
+    "media": {
+      "clean": {
+        "fixed": {
+          "status": "succeeded",
+          "video_qa_passed": true,
+          "duration_seconds": 27.2,
+          "shots_with_expected_prompt_cue": 5,
+          "shots_total": 5,
+          "fixture_image_requests": 5,
+          "fixture_neurons": 521.0,
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 1,
+              "input_tokens": 900,
+              "output_tokens": 220
+            }
+          },
+          "real_api_cost_usd": 0,
+          "wall_seconds": 26.1387,
+          "cpu_seconds_in_process_and_children": 105.1801,
+          "stage_seconds": {
+            "select_media": 0.3128,
+            "generate_narration": 10.1675,
+            "generate_subtitles": 0.0043,
+            "render_video": 14.9251,
+            "check_quality": 0.726
+          },
+          "errors": []
+        },
+        "langgraph": {
+          "status": "succeeded",
+          "video_qa_passed": true,
+          "duration_seconds": 27.2,
+          "shots_with_expected_prompt_cue": 5,
+          "shots_total": 5,
+          "fixture_image_requests": 5,
+          "fixture_neurons": 521.0,
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 1,
+              "input_tokens": 900,
+              "output_tokens": 220
+            }
+          },
+          "real_api_cost_usd": 0,
+          "wall_seconds": 20.4221,
+          "cpu_seconds_in_process_and_children": 100.2148,
+          "stage_seconds": {
+            "select_media": 0.4368,
+            "generate_narration": 8.1366,
+            "generate_subtitles": 0.0032,
+            "render_video": 11.2989,
+            "check_quality": 0.532
+          },
+          "errors": []
+        }
+      },
+      "render_interruption": {
+        "fixed": {
+          "status": "failed",
+          "video_qa_passed": false,
+          "duration_seconds": null,
+          "shots_with_expected_prompt_cue": 5,
+          "shots_total": 5,
+          "fixture_image_requests": 5,
+          "fixture_neurons": 521.0,
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 1,
+              "input_tokens": 900,
+              "output_tokens": 220
+            }
+          },
+          "real_api_cost_usd": 0,
+          "wall_seconds": 8.7209,
+          "cpu_seconds_in_process_and_children": 30.3449,
+          "stage_seconds": {
+            "select_media": 0.2986,
+            "generate_narration": 7.9004,
+            "generate_subtitles": 0.0036,
+            "render_video": 0.5159
+          },
+          "errors": [
+            "media_tool_timeout"
+          ]
+        },
+        "langgraph": {
+          "status": "succeeded",
+          "video_qa_passed": true,
+          "duration_seconds": 27.2,
+          "shots_with_expected_prompt_cue": 5,
+          "shots_total": 5,
+          "fixture_image_requests": 5,
+          "fixture_neurons": 521.0,
+          "fixture_usage": {
+            "openai/gpt-oss-120b": {
+              "requests": 1,
+              "input_tokens": 900,
+              "output_tokens": 220
+            }
+          },
+          "real_api_cost_usd": 0,
+          "wall_seconds": 18.4731,
+          "cpu_seconds_in_process_and_children": 82.0162,
+          "stage_seconds": {
+            "select_media": 0.2934,
+            "generate_narration": 7.6835,
+            "generate_subtitles": 0.0039,
+            "render_video": 9.9297,
+            "check_quality": 0.5489
+          },
+          "errors": [
+            "media_tool_timeout"
+          ]
+        }
+      }
+    }
+  },
+  "local": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "python": "3.12.16",
+    "research": {
+      "status": "succeeded",
+      "topic": "Why the Moon changes shape in the sky",
+      "claims_supported": 2,
+      "claims_total": 2,
+      "sources_cited": 2,
+      "sources_available": 2,
+      "script_rubric": {
+        "question_hook": true,
+        "at_least_two_distinct_scenes": true,
+        "closing_invitation": true,
+        "estimated_duration_in_range": true
+      },
+      "critic_score": 92,
+      "script_qa_passed": true,
+      "drafts": 2,
+      "errors": [],
+      "median_seconds": 0.00931,
+      "seconds": [
+        0.00931
+      ],
+      "fixture_usage": {
+        "openai/gpt-oss-120b": {
+          "requests": 6,
+          "input_tokens": 5150,
+          "output_tokens": 1360
+        }
+      },
+      "real_api_cost_usd": 0
+    },
+    "media": {
+      "status": "succeeded",
+      "video_qa_passed": true,
+      "stage_seconds": {
+        "select_media": 0.6947,
+        "generate_narration": 9.5775,
+        "generate_subtitles": 0.0032,
+        "render_video": 12.6497,
+        "check_quality": 0.6567
+      },
+      "wall_seconds": 23.5905,
+      "cpu_seconds_in_process_and_children": 118.8167,
+      "process_peak_rss_bytes": 781697024,
+      "largest_terminated_child_peak_rss_bytes": 742309888,
+      "duration_seconds": 30.633,
+      "errors": [
+        "duration_mismatch"
+      ]
+    },
+    "workflow_wall_seconds": 23.5998
+  },
+  "cli": {
+    "wall_seconds": 21.595,
+    "stage_seconds": {
+      "select_media": 0.7359,
+      "generate_narration": 7.7074,
+      "generate_subtitles": 0.0029,
+      "render_video": 11.6613,
+      "check_quality": 0.642
+    },
+    "duration_seconds": 30.633,
+    "qa_passed": true,
+    "video_inspect_and_resume": "passed"
+  }
+}

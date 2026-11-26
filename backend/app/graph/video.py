@@ -28,7 +28,35 @@ def recover(state: VideoState, problem: VideoProblem) -> None:
         state.finished_at = utc_now()
 
 
-def build_video_graph(pipeline: VideoPipeline) -> StateGraph:
+def video_stages(pipeline: VideoPipeline) -> dict[
+    WorkflowStage, tuple[Callable[[VideoState], None], WorkflowStage | None, list[WorkflowStage]]
+]:
+    return {
+        WorkflowStage.SELECT_MEDIA: (
+            pipeline.select_media, WorkflowStage.GENERATE_NARRATION,
+            [WorkflowStage.SELECT_MEDIA, WorkflowStage.RENDER_VIDEO],
+        ),
+        WorkflowStage.GENERATE_NARRATION: (
+            pipeline.synthesize, WorkflowStage.GENERATE_SUBTITLES,
+            [WorkflowStage.GENERATE_NARRATION, WorkflowStage.GENERATE_SCRIPT],
+        ),
+        WorkflowStage.GENERATE_SCRIPT: (pipeline.revise_script, WorkflowStage.SELECT_MEDIA, [WorkflowStage.GENERATE_SCRIPT]),
+        WorkflowStage.GENERATE_SUBTITLES: (pipeline.subtitles, WorkflowStage.RENDER_VIDEO, []),
+        WorkflowStage.RENDER_VIDEO: (
+            pipeline.render, WorkflowStage.CHECK_QUALITY,
+            [WorkflowStage.SELECT_MEDIA, WorkflowStage.GENERATE_NARRATION,
+             WorkflowStage.GENERATE_SUBTITLES, WorkflowStage.RENDER_VIDEO],
+        ),
+        WorkflowStage.CHECK_QUALITY: (
+            pipeline.quality, None,
+            [WorkflowStage.GENERATE_SUBTITLES, WorkflowStage.GENERATE_NARRATION, WorkflowStage.RENDER_VIDEO],
+        ),
+    }
+
+
+def video_nodes(
+    stages: dict[WorkflowStage, tuple[Callable[[VideoState], None], WorkflowStage | None, list[WorkflowStage]]],
+) -> dict[WorkflowStage, Callable[[CheckpointState], CheckpointState]]:
     started = monotonic()
 
     def node(stage: WorkflowStage, action: Callable[[VideoState], None]):
@@ -56,27 +84,11 @@ def build_video_graph(pipeline: VideoPipeline) -> StateGraph:
             return {"data": state.model_dump(mode="json")}
         return execute
 
-    stages = {
-        WorkflowStage.SELECT_MEDIA: (
-            pipeline.select_media, WorkflowStage.GENERATE_NARRATION,
-            [WorkflowStage.SELECT_MEDIA, WorkflowStage.RENDER_VIDEO],
-        ),
-        WorkflowStage.GENERATE_NARRATION: (
-            pipeline.synthesize, WorkflowStage.GENERATE_SUBTITLES,
-            [WorkflowStage.GENERATE_NARRATION, WorkflowStage.GENERATE_SCRIPT],
-        ),
-        WorkflowStage.GENERATE_SCRIPT: (pipeline.revise_script, WorkflowStage.SELECT_MEDIA, [WorkflowStage.GENERATE_SCRIPT]),
-        WorkflowStage.GENERATE_SUBTITLES: (pipeline.subtitles, WorkflowStage.RENDER_VIDEO, []),
-        WorkflowStage.RENDER_VIDEO: (
-            pipeline.render, WorkflowStage.CHECK_QUALITY,
-            [WorkflowStage.SELECT_MEDIA, WorkflowStage.GENERATE_NARRATION,
-             WorkflowStage.GENERATE_SUBTITLES, WorkflowStage.RENDER_VIDEO],
-        ),
-        WorkflowStage.CHECK_QUALITY: (
-            pipeline.quality, None,
-            [WorkflowStage.GENERATE_SUBTITLES, WorkflowStage.GENERATE_NARRATION, WorkflowStage.RENDER_VIDEO],
-        ),
-    }
+    return {stage: node(stage, action) for stage, (action, _, _) in stages.items()}
+
+
+def build_video_graph(pipeline: VideoPipeline) -> StateGraph:
+    stages = video_stages(pipeline)
 
     def choose(snapshot: CheckpointState) -> str:
         state = VideoState.model_validate(snapshot["data"])
@@ -86,8 +98,8 @@ def build_video_graph(pipeline: VideoPipeline) -> StateGraph:
         return destination.value if destination else END
 
     builder = StateGraph(CheckpointState)
-    for stage, (action, _, _) in stages.items():
-        builder.add_node(stage.value, node(stage, action))
+    for stage, execute in video_nodes(stages).items():
+        builder.add_node(stage.value, execute)
     for stage, (_, next_stage, recovery) in stages.items():
         destinations = recovery + ([next_stage] if next_stage else [])
         builder.add_conditional_edges(stage.value, choose, [target.value for target in destinations] + [END])

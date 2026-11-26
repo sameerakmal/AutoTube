@@ -1,7 +1,12 @@
 .env
+.env.*
+!.env.example
 client_secret_*.json
+client_secrets_*.json
 client_secrets.json
 youtube-token.json
+*.pem
+*.key
 .tools/
 .venv/
 __pycache__/
@@ -10,7 +15,19 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
 *.db.lock
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite.lock
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+*.sqlite3.lock
+.DS_Store
 *.dashboard-dispatch.lock
 /output/
 

@@ -54,8 +54,12 @@ def require_browser_request(request: Request) -> None:
     origin = request.headers.get("origin")
     if request.headers.get("x-autotube-dashboard") != "1" or not origin:
         raise HTTPException(403, "A same-origin dashboard request is required.")
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        raise HTTPException(403, "A same-origin dashboard request is required.") from None
     expected = (request.url.scheme, request.url.netloc)
-    if (urlsplit(origin).scheme, urlsplit(origin).netloc) != expected:
+    if (parsed.scheme, parsed.netloc) != expected or parsed.path or parsed.query or parsed.fragment:
         raise HTTPException(403, "A same-origin dashboard request is required.")
 
 

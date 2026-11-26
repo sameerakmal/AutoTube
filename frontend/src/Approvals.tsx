@@ -57,7 +57,7 @@ function UploadConfirmation({ draft, id }: { draft: Publication; id: string }) {
     <Data query={settings}>{({ youtube }) => {
       const permitted = Boolean(youtube.uploads_enabled && youtube.connected && youtube.channel_id &&
         draft.metadata.visibility === 'private' && !draft.metadata.publish_at &&
-        ['approved', 'paused', 'failed', 'needs_reconciliation', 'queued'].includes(draft.status))
+        ['approved', 'paused', 'needs_reconciliation', 'queued'].includes(draft.status))
       return <>
         {!youtube.uploads_enabled && <div className="notice"><ShieldCheck size={17} />YouTube uploads are disabled on the server.</div>}
         {permitted && (!open ? <button className="button" onClick={() => setOpen(true)}>Review private upload</button>

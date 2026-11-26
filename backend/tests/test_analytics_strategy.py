@@ -16,7 +16,8 @@ from app.agents.provider import ResearchProblem
 from app.core.config import AppConfig
 from app.database.session import create_database_engine
 from app.models.database import (
-    AnalyticsSnapshotRow, ChannelConfigRow, ModelUsageRow, WorkflowRunRow, YouTubeConnectionRow, YouTubeUploadRow,
+    AnalyticsSnapshotRow, ChannelConfigRow, ModelUsageRow, VideoProductionRow, WorkflowRunRow,
+    YouTubeConnectionRow, YouTubePublicationRow, YouTubeUploadRow,
 )
 from app.schemas.research import ResearchMode
 from app.schemas.settings import ChannelSettings
@@ -59,10 +60,22 @@ def environment(migrated_database, database_url, tmp_path, monkeypatch):
     )
     engine = create_database_engine(database_url)
     video_id = uuid4()
+    research_id = str(uuid4())
     with Session(engine) as session, httpx.Client() as client:
         row = YouTubeConnectionRow(id=1, channel_id=CHANNEL, uploads_playlist_id="uploads")
         YouTubeOAuth(engine, config, client).save_grant(row, Grant("fixture", "refresh", NOW + timedelta(hours=1)))
         session.add(row)
+        session.add(WorkflowRunRow(id=research_id, status="succeeded", stage="evaluate_script", research_mode="live"))
+        session.flush()
+        session.add(VideoProductionRow(
+            id=str(video_id), research_run_id=research_id, status="succeeded", stage="check_quality", input_data={},
+        ))
+        session.flush()
+        session.add(YouTubePublicationRow(
+            video_id=str(video_id), status="uploaded", revision=1, review_round=1, artifact_sha256="0" * 64,
+            size_bytes=1, metadata_draft={}, metadata_source="fixture", credits=[], references=[], disclosure="",
+        ))
+        session.flush()
         session.add(YouTubeUploadRow(
             video_id=str(video_id), channel_id=CHANNEL, artifact_sha256="0" * 64, marker="fixture",
             youtube_video_id=REMOTE, actual_visibility="private",

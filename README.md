@@ -1,6 +1,80 @@
 # AutoTube AI
 
-AutoTube AI is a single-channel platform for researching, producing, and publishing YouTube Shorts with human approval. The current backend takes a topic through research, script evaluation, narration, and a verified vertical video using persistent checkpoints.
+AutoTube is a local, single-channel YouTube Shorts production workspace. An educational Short takes more than a generated script: its claims need sources, its narration and visuals need to fit the format, and an editor needs to review the exact export. AutoTube connects those steps with resumable runs and an operator dashboard. The operating target is one Short per day with an INR 0 paid-services budget.
+
+## Features and stack
+
+- Select an evidence-backed topic from approved NASA feeds, draft a script with citations, and revise it after critic feedback.
+- Plan 5–8 narrated shots, use Cloudflare images or local illustrations, and render a 1080 × 1920 Short with timed captions and audio and video QA.
+- Inspect sources, drafts, checkpoints, QA results, and a library of finished Shorts in a local dashboard. Approve the exact draft revision before separately authorizing a transfer.
+- Collect YouTube Analytics for verified uploads and turn eligible observations into editorial hypotheses for operator approval.
+- Run on demand or stage a private draft on a daily schedule. The schedule and both upload switches are disabled for this workspace.
+
+| Layer | Technology |
+| --- | --- |
+| Orchestration | Python, LangGraph, Pydantic, Groq GPT-OSS 120B, Gemini 3.1 Flash-Lite |
+| Application and persistence | FastAPI, SQLAlchemy, SQLite, Alembic, separate SQLite checkpoint stores |
+| Media | Cloudflare Workers AI FLUX.2 Klein 4B, Pillow, Kokoro ONNX, FFmpeg, FFprobe |
+| Dashboard and integration | React, TypeScript, Vite, TanStack Query, Recharts, YouTube Data and Analytics APIs |
+
+## System architecture
+
+FastAPI and the CLI use the same research, media, and review services. SQL stores runs, daily reservations and receipts. LangGraph checkpoints store the typed decisions and pending stages. The local filesystem holds the generated media and approved artifacts.
+
+```mermaid
+flowchart LR
+    Operator --> Dashboard["React dashboard"]
+    Dashboard --> API["FastAPI"]
+    CLI --> Services["Workflow services"]
+    API --> Services
+    API --> Scheduler["Local scheduler"]
+    Scheduler --> Services
+    Services --> Graphs["LangGraph research, media and review"]
+    Services --> DB[("SQLite application data and quota ledgers")]
+    Graphs --> CP[("SQLite checkpoints")]
+    Graphs --> Artifacts["Local media and QA reports"]
+    Graphs --> Providers["NASA feeds, Groq, Gemini, Cloudflare"]
+    Services --> YouTube["YouTube Data and Analytics"]
+```
+
+### LangGraph workflow
+
+```mermaid
+flowchart TD
+    Sources["Snapshot RSS feeds"] --> Topic["Propose and rank topics"]
+    Topic --> Evidence["Extract and verify excerpts"]
+    Evidence -->|Insufficient evidence, budget remains| Evidence
+    Evidence --> Script["Draft from citations"]
+    Script --> Critic{"Critic and script gates"}
+    Critic -->|Unsupported claim or editorial issue| Script
+    Critic -->|Contradicted claim| Evidence
+    Critic -->|Pass| Visual["Plan and source shots"]
+    Critic -->|Revision limit reached| Stop["Record failure"]
+    Visual --> Voice["Synthesize narration"]
+    Voice -->|Small duration mismatch| Voice
+    Voice -->|Larger mismatch, live model available| Script
+    Voice --> Captions["Generate synchronized captions"]
+    Captions --> Render["Render with FFmpeg"]
+    Render -->|Recoverable render error| Render
+    Render --> QA{"Media QA"}
+    QA -->|Pass| Draft["Stage revision-bound draft"]
+    QA -->|Recoverable failure| Render
+    Draft --> Review{"Operator approval"}
+    Review -->|Edit or replace| Draft
+    Review -->|Approved| Ready["Eligible for separate upload authorization"]
+```
+
+### Agent responsibilities
+
+| Component | Model-driven work | Deterministic controls |
+| --- | --- | --- |
+| Research and topic selection | Propose and score topic candidates and extract potential evidence | Fetch approved feeds, filter duplicates and restricted topics, rank eligible candidates, and verify quotes in source snapshots |
+| Script and critic | Draft narration with citations, assess claim support by segment, and give revision feedback | Validate schemas, check references and duration, cap revisions, and route to research or rewriting |
+| Visual Director | Plan shot prompts, camera moves, and transitions from the critic-passed script | Fix the shot timing targets, validate the plan, cache assets, enforce image limits, and produce fallbacks |
+| Analytics and Strategy | Propose editorial experiments from local summaries when a model is available | Compute descriptive cohorts, distinguish missing values from zero, and apply only an approved recommendation |
+| Review and publishing | Draft editorial metadata when configured | Require operator approval and upload authorization, bind both to the current revision and file, and reconcile uncertain uploads |
+
+AutoTube is agentic because it can select a source-backed direction, evaluate the results of intermediate steps, and change its next action based on evidence and critique without an operator advancing every node. Tools run through typed application interfaces. Groq and Gemini return structured data and have no provider-side tool execution in this application. The scheduler, provider fallback, checkpoint replay, media rendering, and publishing gates follow application rules. See the full [capability and evidence matrix](docs/evaluation.md#agentic-capabilities) and [architecture](docs/architecture.md).
 
 ## Local setup
 
@@ -9,7 +83,7 @@ Use Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The project selec
 From the repository root, create the local environment file.
 
 ```sh
-cp .env.example .env
+test -e .env || (umask 077; cp .env.example .env)
 cd backend
 uv sync --locked
 uv run python -c 'import secrets; print(secrets.token_urlsafe(32))'
@@ -266,4 +340,42 @@ uv run alembic check
 
 The test suite creates its own temporary SQLite databases. Run `alembic upgrade head` against the configured database before running `alembic check`.
 
-See [architecture](docs/architecture.md) for module boundaries and [project status](PROJECT_STATUS.md) for acceptance results and remaining phases.
+Run the paired offline evaluation from `backend/` after installing the media extra and local media tools.
+
+```sh
+uv run --locked --extra media python -m evaluation
+uv run --locked --extra media python -m evaluation --local-benchmark
+uv run --locked python -m compileall -q app autotube evaluation migrations tests
+```
+
+## Environment variables
+
+Put local overrides in the ignored root `.env` or inject them at process start. The [example environment](.env.example) lists each name and contains blank secret fields. Preserve the database, checkpoint files and video paths together when overriding their defaults.
+
+| Area | Variables prefixed with `AUTOTUBE_` |
+| --- | --- |
+| Local access | `ADMIN_TOKEN`, `DASHBOARD_PASSWORD` |
+| State and storage | `DATABASE_URL`, `RESEARCH_CHECKPOINT_PATH`, `VIDEO_CHECKPOINT_PATH`, `YOUTUBE_CHECKPOINT_PATH`, `VIDEO_OUTPUT_DIR` |
+| Research providers | `LLM_PRIMARY_PROVIDER`, `LLM_FALLBACK_PROVIDER`, `GROQ_API_KEY`, `GROQ_FREE_TIER_CONFIRMED`, `GEMINI_API_KEY`, `GEMINI_FREE_TIER_CONFIRMED` |
+| Images and catalogs | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_WORKERS_FREE_CONFIRMED`, `CLOUDFLARE_USAGE_PATH`, `STOCK_MEDIA_ENABLED`, `OPENVERSE_ENABLED`, `MEDIA_USER_AGENT`, `PEXELS_API_KEY`, `PIXABAY_API_KEY` |
+| Local media | `FFMPEG`, `FFPROBE`, `KOKORO_MODEL_PATH`, `KOKORO_VOICES_PATH`, `EDGE_TTS_TERMS_CONFIRMED`, `EDGE_TTS_VOICE` |
+| YouTube OAuth and transfer | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_TOKEN_KEY`, `YOUTUBE_REDIRECT_URI`, `YOUTUBE_CHANNEL_ID`, `YOUTUBE_UPLOADS_ENABLED`, `YOUTUBE_NONPRIVATE_ENABLED` |
+| Local operations | `AUTOMATION_POLL_SECONDS`, `MINIMUM_FREE_DISK_MIB`, `TEMPORARY_ARTIFACT_RETENTION_DAYS`, `LOG_DIR`, `LOG_MAX_BYTES`, `LOG_BACKUPS` |
+
+## Cost and quota management
+
+Keep each provider on its confirmed free tier. Set a finite `daily_api_request_limit` in channel settings before live production. LLM and other budgeted calls reserve space in the shared UTC request counter before sending. Cloudflare uses a separate UTC ledger that reserves Neurons and enforces a 9,000-Neuron ceiling, one funded production, and four extra image attempts per production. Keep the ledger across runs on the same account. Local Kokoro and FFmpeg require disk and CPU. See the [measurement and cost estimate](docs/evaluation.md#performance-and-cost).
+
+## Evaluation results
+
+On the controlled lunar fixture, the fixed workflow and LangGraph both passed the clean script and video. LangGraph repaired the unsupported hook and recovered the interrupted render, while the fixed workflow stopped at each failed gate. The correction used two additional model calls in the fixture. Both arms used the same five image responses in each media test. An offline local benchmark produced a QA-passed 30.633-second Short with Kokoro and FFmpeg. See the [paired results and failure matrix](docs/evaluation.md) and the [final validation report](PROJECT_STATUS.md#phase-8--evaluation-and-final-validation).
+
+## Known limitations and future work
+
+- Current live research uses NASA RSS snapshots and summary text. Additional independent sources and human fact review would strengthen coverage.
+- Visual QA checks encoding and playback. Semantic visual quality still needs an editor. Automatic retries address operational failures, and editorial improvements can use a new visual render.
+- The supported local deployment uses one writer host and one app worker. Dashboard sessions reset on restart. macOS login-cycle scheduling, Docker runtime, PostgreSQL runtime, and cloud deployment remain unverified.
+- One previously verified private upload returned real Analytics with zero rows. Public-audience strategy effectiveness and sustained daily live production remain unverified.
+- Broader blinded script and visual evaluation, longer reliability trials, and a multi-week analytics cohort are future evaluation work.
+
+[Portfolio materials](docs/portfolio.md) · [Deployment and recovery](docs/deployment.md)

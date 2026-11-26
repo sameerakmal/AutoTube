@@ -324,6 +324,9 @@ class YouTubeUploads:
                 session.commit()
             else:
                 self.apply_offset(session, publication, row, result)
+                if row.acknowledged_bytes == size:
+                    self.reconcile(session, publication, row, api, playlist)
+                    return
         elif row.final_chunk_possible:
             self.reconcile(session, publication, row, api, playlist)
             return
@@ -378,5 +381,6 @@ class YouTubeUploads:
                         recoveries += 1
                         if recoveries > 2:
                             raise YouTubeProblem("youtube_no_progress", "YouTube did not acknowledge additional bytes.", 503, temporary=True)
+                self.reconcile(session, publication, row, api, playlist)
         except OSError:
             raise YouTubeProblem("video_artifact_missing", "The verified MP4 could not be read.", 404, temporary=True) from None

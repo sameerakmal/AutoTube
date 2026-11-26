@@ -28,6 +28,8 @@ def test_dashboard_password_session_security_and_scope(migrated_database, databa
         assert client.post(DASH + "/session", json={"password": PASSWORD}).status_code == 403
         assert client.post(DASH + "/session", headers=BROWSER | {"Origin": "https://other.invalid"},
                            json={"password": PASSWORD}).status_code == 403
+        assert client.post(DASH + "/session", headers=BROWSER | {"Origin": "http://[localhost"},
+                           json={"password": PASSWORD}).status_code == 403
         signed_in = client.post(DASH + "/session", headers=BROWSER, json={"password": PASSWORD})
         assert signed_in.status_code == 200
         cookie = signed_in.headers["set-cookie"]

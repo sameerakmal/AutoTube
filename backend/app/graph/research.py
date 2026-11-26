@@ -34,10 +34,10 @@ def reserve_revision(state: WorkflowState, stage: WorkflowStage) -> bool:
     return True
 
 
-def build_research_graph(
+def research_nodes(
     model: StructuredModel, sources: ResearchSources, recent_topics: list[str] | None = None,
     *, historical_titles: set[str] | None = None,
-) -> StateGraph:
+) -> dict[WorkflowStage, Callable[[CheckpointState], CheckpointState]]:
     started_at = monotonic()
     historical_titles = historical_titles or set()
 
@@ -197,6 +197,19 @@ def build_research_graph(
             if not reserve_revision(state, stage):
                 raise ResearchProblem("revision_limit", "The script failed quality checks within the revision limit")
 
+    return {
+        WorkflowStage.RESEARCH_TOPICS: node(WorkflowStage.RESEARCH_TOPICS, discover),
+        WorkflowStage.SELECT_TOPIC: node(WorkflowStage.SELECT_TOPIC, select),
+        WorkflowStage.COLLECT_EVIDENCE: node(WorkflowStage.COLLECT_EVIDENCE, collect),
+        WorkflowStage.GENERATE_SCRIPT: node(WorkflowStage.GENERATE_SCRIPT, draft),
+        WorkflowStage.EVALUATE_SCRIPT: node(WorkflowStage.EVALUATE_SCRIPT, review),
+    }
+
+
+def build_research_graph(
+    model: StructuredModel, sources: ResearchSources, recent_topics: list[str] | None = None,
+    *, historical_titles: set[str] | None = None,
+) -> StateGraph:
     def route(snapshot: CheckpointState) -> str:
         state = WorkflowState.model_validate(snapshot["data"])
         if state.status in {RunStatus.FAILED, RunStatus.SUCCEEDED}:
@@ -220,15 +233,8 @@ def build_research_graph(
         return WorkflowStage.EVALUATE_SCRIPT.value
 
     builder = StateGraph(CheckpointState)
-    actions = {
-        WorkflowStage.RESEARCH_TOPICS: discover,
-        WorkflowStage.SELECT_TOPIC: select,
-        WorkflowStage.COLLECT_EVIDENCE: collect,
-        WorkflowStage.GENERATE_SCRIPT: draft,
-        WorkflowStage.EVALUATE_SCRIPT: review,
-    }
-    for stage, action in actions.items():
-        builder.add_node(stage.value, node(stage, action))
+    for stage, execute in research_nodes(model, sources, recent_topics, historical_titles=historical_titles).items():
+        builder.add_node(stage.value, execute)
     transitions = {
         WorkflowStage.RESEARCH_TOPICS: [WorkflowStage.SELECT_TOPIC],
         WorkflowStage.SELECT_TOPIC: [WorkflowStage.COLLECT_EVIDENCE],

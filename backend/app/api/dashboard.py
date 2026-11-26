@@ -31,7 +31,7 @@ from app.services.strategies import decide_strategy, propose_strategy, strategy_
 from app.services.video_runs import VideoRunner
 from app.services.youtube_analytics import MAX_SNAPSHOT_AGE, YouTubeAnalytics
 from app.services.youtube_publications import fingerprint, publication_lock, publication_row, safe_artifact
-from app.tools.cloudflare_images import DAILY_LIMIT
+from app.tools.cloudflare_images import DAILY_LIMIT, RESERVATION
 from app.tools.video_tools import VideoProblem
 from app.tools.youtube import YOUTUBE_API, YouTubeProblem
 
@@ -85,7 +85,7 @@ def cloudflare_quota(config, day: str) -> tuple[float | None, bool]:
                    FROM image_requests WHERE account = ? AND utc_day = ?""",
                 (config.cloudflare_account_id.lower(), day),
             ).fetchone()
-        return total / 1000, bool(blocked or total >= DAILY_LIMIT * 1000)
+        return total / 1000, bool(blocked or total + RESERVATION * 1000 > DAILY_LIMIT * 1000)
     except sqlite3.Error:
         return None, False
 

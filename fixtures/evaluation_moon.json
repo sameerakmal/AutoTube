@@ -1,0 +1,23 @@
+{
+  "topic": "Why the Moon changes shape in the sky",
+  "claim_labels": {
+    "The Moon is made of green cheese.": [0, 1],
+    "When there is no eclipse, light from the Sun reaches one hemisphere of the Moon.": [1, 1],
+    "Over the lunar month, the same near side can look different as more or less of its bright region faces us.": [1, 1]
+  },
+  "shots": [
+    {"prompt": "A slim lunar crescent above a dark horizon", "motion": "push_in", "transition": "cut"},
+    {"prompt": "A lamp lighting a lunar model ball from one side", "motion": "pan_left", "transition": "fade"},
+    {"prompt": "The boundary between the illuminated and dark lunar surface", "motion": "pull_back", "transition": "fade"},
+    {"prompt": "A narrow crescent on a lunar model ball viewed from an oblique angle", "motion": "pan_right", "transition": "cut"},
+    {"prompt": "A Moon near the horizon with a lamp in the foreground", "motion": "tilt_up", "transition": "fade"}
+  ],
+  "shot_cues": ["crescent", "lamp", "illuminated", "angle", "lamp"],
+  "fixture_usage": {
+    "TopicProposals": [800, 160],
+    "EvidenceProposals": [650, 140],
+    "ScriptDraft": [850, 240],
+    "ScriptReview": [1000, 290],
+    "VisualPlan": [900, 220]
+  }
+}

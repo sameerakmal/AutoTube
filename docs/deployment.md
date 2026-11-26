@@ -1,4 +1,4 @@
-# Phase 7 deployment
+# Local deployment and recovery
 
 ## macOS LaunchAgent
 
@@ -8,10 +8,10 @@ From the repository root, build the dashboard and install the media extra. Use t
 npm --prefix frontend ci
 npm --prefix frontend run build
 cd backend
-uv sync --extra media
+uv sync --locked --extra media
 ```
 
-Stop any manually started server before loading the LaunchAgent. From `backend/`, generate and install the plist with the absolute path of this virtual environment's Python.
+Install the LaunchAgent only after the operator authorizes installation. Stop any manually started server before loading it. From `backend/`, generate and install the plist with the absolute path of this virtual environment's Python.
 
 ```sh
 agent="$HOME/Library/LaunchAgents/com.autotube.local.plist"
@@ -22,7 +22,7 @@ launchctl bootstrap "gui/$(id -u)" "$agent"
 launchctl print "gui/$(id -u)/com.autotube.local"
 ```
 
-The LaunchAgent starts the single-worker loopback service at login. It restarts after an unsuccessful exit with a 30-second throttle. The launcher applies pending Alembic migrations. Back up existing workspaces before loading a new application version. Open [the local dashboard](http://127.0.0.1:8000/dashboard/). On a fresh database, the schedule starts disabled with Asia/Kolkata and 09:00. Enable the time in **Automation** once the live settings and local media tools are ready. Apple runs user agents for the logged-in user. [Apple launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+The LaunchAgent starts the single-worker loopback service at login. It restarts after an unsuccessful exit with a 30-second throttle. The launcher applies pending Alembic migrations. Back up existing workspaces before loading a new application version. Open [the local dashboard](http://127.0.0.1:8000/dashboard/). On a fresh database, the schedule starts disabled with Asia/Kolkata and 09:00. Keep the schedule disabled until the operator authorizes daily generation. Keep both upload switches disabled. The scheduler stages drafts for review. Apple runs user agents for the logged-in user. [Apple launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 
 ```sh
 launchctl bootout "gui/$(id -u)/com.autotube.local"
@@ -89,3 +89,7 @@ docker run --init --rm --stop-timeout 120 \
 ```
 
 Verify one mock or offline Short end to end on the intended architecture before enabling a container schedule. Container and cloud execution have not been verified in this workspace. For remote use, require a trusted HTTPS reverse proxy or operator tunnel and keep the service on one host.
+
+## Validation boundary
+
+Phase 8 verified clean lockfile installs for Python and npm, a fresh SQLite migration, the generated plist syntax, and the managed service on loopback with an isolated database. The smoke test served the production dashboard assets and exercised sign-in, sign-out, protected API views, the disabled controls, and graceful shutdown. Headless Chrome exercised the production dashboard’s sign-in, desktop navigation, mobile menu and sign-out. The macOS logout/login cycle remains unverified. Docker and cloud deployment remain untested. See the [completion report](../PROJECT_STATUS.md#phase-8--evaluation-and-final-validation) for evidence and scope.

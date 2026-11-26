@@ -136,6 +136,36 @@ Implemented and verified on November 26, 2026. Phase 5 adds read-only YouTube An
 - Verification passed with 123 backend tests, five frontend tests, TypeScript, ESLint, Python compilation, and the frontend production build. The schedule tests use an accelerated clock and mocked providers.
 - The generated macOS LaunchAgent passed `plutil` validation. The managed service applied migrations to an isolated database, served the built dashboard on loopback, and shut down on SIGTERM. The LaunchAgent is ready for installation. macOS power settings were untouched.
 - The Docker configuration and free-hosting assessment are available in the deployment guide. Docker execution, a login-cycle LaunchAgent test, and an external hosting pilot remain unverified. The existing macOS workspace remains the zero-cost deployment path.
-- Phase 8 is pending operator approval.
 
 [Daily automation](README.md#daily-automation) · [Architecture](docs/architecture.md#phase-7-decisions) · [Deployment and recovery](docs/deployment.md)
+
+
+## Phase 8 · Evaluation and final validation
+
+**Final development phase completed on 26 November 2026.** AutoTube’s supported target is a single-channel, local workspace that can stage one Short per day with an INR 0 paid-services budget.
+
+| Area | Final result |
+| --- | --- |
+| Controlled benchmark | The fixed runner and production LangGraph share the same stage implementations. Both passed the clean fixture. With an unsupported hook, LangGraph repaired the script with two extra fixture-model calls. It recovered a real FFmpeg subprocess timeout and passed QA. The fixed runner stopped at the corresponding gates. Both media arms used the same five fixture image responses per case. |
+| Failure and recovery | All 11 requested scenarios met their acceptance conditions under the test conditions. These include durable checkpoint recovery, competing schedulers, revision supersession and mocked interrupted upload. |
+| Backend and schema | 127 tests passed. Python compilation passed. Fresh migration and read-only schema comparison against the existing application database reported no drift at `0008_automation`. Integrity and foreign-key checks passed for the existing application, research, video, and Cloudflare ledger files. The default review checkpoint file was absent. Review checkpoint coverage uses isolated SQLite files. |
+| Frontend and local service | Five tests, TypeScript, ESLint, and the production build passed. A temporary loopback service applied migrations, served the built dashboard with a content security policy, protected the API, and shut down cleanly. Headless Chrome verified dashboard sign-in, navigation, the mobile menu and sign-out. |
+| Setup | Fresh Python and npm lockfile installs, an isolated migration, the offline CLI research flow, completed-run inspect and resume, the offline media demo with local Kokoro and FFmpeg, video inspect and resume, and plist lint passed. PostgreSQL offline migration SQL compiled. Kokoro assets already existed locally. Live OAuth and upload were covered by historical evidence and mocks. |
+| Security and audit | Repository and reachable history scans found no credential pattern or current local secret-value matches. The local `.env` was ignored and owner-readable only. Advisory scans against the updated npm and Python dependency sets reported zero known vulnerabilities. |
+| Operating controls | Read-only verification confirmed the schedule is disabled, both YouTube upload switches are false, and the active channel target is one Short per day with an INR 0 daily budget. Phase 8 made no live generation or upload requests. |
+
+### Confirmed issues fixed
+
+- SQLite connections now enforce the declared foreign keys. A regression tests that a video production without a parent workflow is rejected.
+- A YouTube upload that receives a full acknowledged range without a final receipt now enters marker-based reconciliation. Reconciliation handles both the immediate chunk response and a later status probe without a second insert.
+- Malformed dashboard Origin headers return HTTP 403. The dashboard hides the private-upload action for terminal failed uploads, matching the backend.
+- Dashboard Cloudflare status now accounts for the headroom required for the next reservation. A provider-quota regression also verifies that a 429 blocks further requests for the same UTC day.
+- Updated the affected frontend lint and test tools and the backend Pillow and cryptography versions. Hardened Git ignore patterns for environment variants, OAuth secrets, key files, SQLite databases and sidecars.
+
+### Remaining verification
+
+- LaunchAgent installation, macOS logout/login-cycle behavior, sleep and wake on the deployment host, Docker execution, live PostgreSQL, and external cloud deployment remain unverified. No LaunchAgent installation, power-setting changes, or deployment took place.
+- The earlier Mars upload was verified as private. No public video has been published for this phase. The real analytics response for the private Short contained zero rows. Audience strategy impact and the sustained live one-Short-per-day rate remain unverified.
+- The controlled comparison uses one topic and a synthetic provider corpus. It establishes observed routing and recovery behavior for those cases. It cannot estimate general live model accuracy or semantic visual quality.
+
+[Evaluation and failure matrix](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Deployment and recovery](docs/deployment.md) · [Portfolio materials](docs/portfolio.md)

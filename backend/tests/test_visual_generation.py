@@ -122,6 +122,21 @@ def test_ledger_limits_four_additional_attempts_across_restarts(tmp_path):
     assert ledger.reserve(run, "4") is None
 
 
+def test_provider_quota_blocks_further_requests_for_the_utc_day(tmp_path):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(429)
+
+    settings = config(tmp_path, cloudflare_workers_free_confirmed=True)
+    run = uuid4()
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert CloudflareImages(settings, client).generate(run, "hook-1", "Lunar crescent") is None
+        assert CloudflareImages(settings, client).generate(run, "closing-1", "Moon at dusk") is None
+    assert len(requests) == 1
+
+
 def test_visual_director_falls_back_to_gemini_and_restores_plan(tmp_path):
     inputs = offline_inputs()
     targets = shot_targets(inputs)
