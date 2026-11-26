@@ -96,6 +96,9 @@ def build_research_graph(
             audience=state.channel_config.target_audience,
             restrictions=state.channel_config.restricted_topics,
             recent_titles=state.recent_topics,
+            **({"approved_editorial_direction": state.strategy.model_dump(
+                include={"topic", "topic_family"}, mode="json",
+            )} if state.strategy else {}),
             sources=[source.model_dump(mode="json") for source in state.sources],
         )
         state.topic_candidates = rank_topics(
@@ -150,6 +153,9 @@ def build_research_graph(
             language=settings.language,
             duration_seconds=[settings.min_duration_seconds, settings.max_duration_seconds],
             narration_speed=settings.narration_speed,
+            **({"approved_editorial_direction": state.strategy.model_dump(
+                include={"hook", "pacing", "duration_seconds"}, mode="json",
+            )} if state.strategy else {}),
             restrictions=settings.restricted_topics,
             evidence=[entry.model_dump(mode="json") for entry in state.evidence],
             previous_script=previous.draft.model_dump(mode="json") if previous else None,

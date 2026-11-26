@@ -23,6 +23,7 @@ from app.graph.state import ApiUsage, RunStatus, WorkflowError, WorkflowStage, W
 from app.models.database import ChannelConfigRow, LLMUsageRow, ModelUsageRow, VideoProductionRow, WorkflowRunRow
 from app.schemas.research import ResearchMode
 from app.schemas.settings import ChannelSettings
+from app.schemas.strategy import ApprovedStrategy
 from app.tools.research_sources import APPROVED_FEEDS, ApprovedRssSources, ResearchSources
 
 TERMINAL = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -46,32 +47,36 @@ def read_channel_settings(session: Session) -> ChannelSettings:
     return ChannelSettings.model_validate(row.settings)
 
 
+def reserve_daily_request(session: Session, limit: int | None, budget: str) -> None:
+    if not limit:
+        raise ResearchProblem("daily_request_limit", f"The live {budget} budget is paused", pause=True)
+    day = utc_now().date()
+    available = (
+        update(ModelUsageRow)
+        .where(ModelUsageRow.day == day, ModelUsageRow.requests < limit)
+        .values(requests=ModelUsageRow.requests + 1)
+    )
+    if session.execute(available).rowcount != 1:
+        reserved = False
+        if session.get(ModelUsageRow, day) is None:
+            session.add(ModelUsageRow(day=day, requests=1))
+            try:
+                session.flush()
+                reserved = True
+            except IntegrityError:
+                session.rollback()
+                reserved = session.execute(available).rowcount == 1
+        if not reserved:
+            raise ResearchProblem("daily_request_limit", f"The UTC daily {budget} limit was reached", pause=True)
+
+
 def reserve_model_request(
     engine: Engine, run_id: UUID, model: str | None = None, *, video: bool = False,
 ) -> None:
     with Session(engine) as session:
         limit = read_channel_settings(session).daily_api_request_limit
         budget = "API request" if video else "model request"
-        if not limit:
-            raise ResearchProblem("daily_request_limit", f"The live {budget} budget is paused", pause=True)
-        day = utc_now().date()
-        available = (
-            update(ModelUsageRow)
-            .where(ModelUsageRow.day == day, ModelUsageRow.requests < limit)
-            .values(requests=ModelUsageRow.requests + 1)
-        )
-        if session.execute(available).rowcount != 1:
-            reserved = False
-            if session.get(ModelUsageRow, day) is None:
-                session.add(ModelUsageRow(day=day, requests=1))
-                try:
-                    session.flush()
-                    reserved = True
-                except IntegrityError:
-                    session.rollback()
-                    reserved = session.execute(available).rowcount == 1
-            if not reserved:
-                raise ResearchProblem("daily_request_limit", f"The UTC daily {budget} limit was reached", pause=True)
+        reserve_daily_request(session, limit, budget)
         run_table = VideoProductionRow if video else WorkflowRunRow
         result = session.execute(
             update(run_table)
@@ -167,8 +172,11 @@ class ResearchRunner:
                 "live_setup", "Configure a selected LLM provider and confirm its free tier",
             )
 
-    def create(self, mode: ResearchMode) -> UUID:
+    def create(self, mode: ResearchMode, *, strategy_id: UUID | None = None) -> UUID:
+        strategy = None
         with Session(self.engine) as session:
+            if strategy_id is not None and mode is not ResearchMode.LIVE:
+                raise ResearchProblem("strategy_requires_live", "Use an approved strategy with a live research run.")
             if mode is ResearchMode.LIVE:
                 self.require_live_credentials()
                 settings = read_channel_settings(session)
@@ -182,10 +190,15 @@ class ResearchRunner:
                     )
             else:
                 settings = ChannelSettings(niche="Space education")
+            if strategy_id is not None:
+                from app.services.strategies import approved_direction
+
+                strategy = approved_direction(session, strategy_id, settings)
             run_id = uuid4()
             session.add(WorkflowRunRow(
                 id=str(run_id), status=RunStatus.QUEUED, stage=WorkflowStage.LOAD_CONTEXT,
                 research_mode=mode.value, research_input=settings.model_dump(mode="json"),
+                strategy=strategy.model_dump(mode="json") if strategy else None,
             ))
             session.commit()
         return run_id
@@ -217,7 +230,7 @@ class ResearchRunner:
         state = WorkflowState(
             run_id=UUID(row.id), channel_config=ChannelSettings.model_validate(row.research_input),
             status=RunStatus(row.status), research_mode=ResearchMode(row.research_mode),
-            created_at=created_at,
+            created_at=created_at, strategy=ApprovedStrategy.model_validate(row.strategy) if row.strategy else None,
         )
         reconcile_requests(session, row, state)
         return state

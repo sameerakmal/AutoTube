@@ -3,7 +3,7 @@ import re
 
 
 class RedactYouTubeUrls(logging.Filter):
-    urls = re.compile(r"((?:/api/v1/youtube/callback/?|/upload/youtube/v3/videos)\?)[^\s\"'<>]+")
+    urls = re.compile(r"((?:/api/v1/youtube/callback/?|/upload/youtube/v3/videos|youtubeanalytics\.googleapis\.com/v2/reports)\?)[^\s\"'<>]+")
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:

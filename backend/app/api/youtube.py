@@ -58,6 +58,8 @@ def privacy() -> dict:
         "google_privacy_policy": GOOGLE_PRIVACY,
         "autotube_privacy": (
             "AutoTube uses YouTube API Services for channel identification, approved uploads and reconciliation. "
+            "With optional consent, it reads video performance reports and stores the statistics locally. "
+            "Analytics statistics stay in the local workspace and support editorial review. "
             "It stores encrypted Google credentials and upload session URLs, channel identifiers, and upload receipts "
             "in your local database. It sends the approved MP4 and metadata to YouTube. "
             "Disconnect revokes access at Google when available and clears local credentials and provider receipts. "
@@ -71,10 +73,11 @@ def privacy() -> dict:
 @router.get("/auth", dependencies=operator)
 def authorize(
     response: Response, service: OAuth, accept_youtube_terms: Annotated[bool, Query()] = False,
+    analytics: Annotated[bool, Query()] = False,
 ) -> dict:
     if not accept_youtube_terms:
         raise YouTubeProblem("youtube_terms_required", "Review /api/v1/youtube/privacy before authorizing.", 400)
-    url, browser = service.begin()
+    url, browser = service.begin(analytics=analytics)
     response.headers.update(NO_STORE)
     response.set_cookie(
         BROWSER_COOKIE, browser, httponly=True, secure=service.config.youtube_redirect_uri.startswith("https://"),

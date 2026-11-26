@@ -6,6 +6,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
 from app.schemas.research import ResearchMode, ScriptVersion, SourceDocument
 from app.schemas.settings import ChannelSettings
+from app.schemas.strategy import ApprovedStrategy
 
 
 class MediaCredit(BaseModel):
@@ -79,6 +80,7 @@ class VideoInput(BaseModel):
     settings: ChannelSettings
     script: ScriptVersion
     sources: list[SourceDocument]
+    strategy: ApprovedStrategy | None = None
     music: MusicInput | None = None
     original_music: bool = False
     use_live_media: bool = False

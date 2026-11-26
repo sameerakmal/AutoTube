@@ -33,6 +33,7 @@ class WorkflowRunRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     research_mode: Mapped[str | None] = mapped_column(String(16))
     research_input: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    strategy: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     selected_topic: Mapped[str | None] = mapped_column(String(400))
     research_error: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     model_requests: Mapped[int] = mapped_column(server_default="0")
@@ -137,3 +138,34 @@ class YouTubeUploadEventRow(Base):
     event: Mapped[str] = mapped_column(String(48))
     details: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AnalyticsSnapshotRow(Base):
+    __tablename__ = "youtube_analytics_snapshots"
+    __table_args__ = (Index("ix_analytics_channel_video_collected", "channel_id", "video_id", "collected_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    channel_id: Mapped[str] = mapped_column(String(64))
+    video_id: Mapped[str] = mapped_column(ForeignKey("youtube_uploads.video_id"))
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class AnalyticsCooldownRow(Base):
+    __tablename__ = "youtube_analytics_cooldowns"
+
+    channel_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StrategyRunRow(Base):
+    __tablename__ = "strategy_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    channel_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    provider: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    recommendations: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    decision: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))

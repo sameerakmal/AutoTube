@@ -1,0 +1,12 @@
+{
+  "source": "synthetic",
+  "description": "Invented public Short observations for testing. No EpochByte or YouTube measurements.",
+  "videos": [
+    {"topic": "Testing a model rover wheel", "topic_family": "planetary geology", "hook_style": "open question", "duration_seconds": 32, "visual_style": "macro still life", "engagedViews": 180, "averageViewPercentage": 84, "averageViewDuration": 26, "likes": 22},
+    {"topic": "Comparing two model crater rims", "topic_family": "planetary geology", "hook_style": "open question", "duration_seconds": 34, "visual_style": "macro still life", "engagedViews": 189, "averageViewPercentage": 87, "averageViewDuration": 29, "likes": 26},
+    {"topic": "Finding clues in a layered rock", "topic_family": "planetary geology", "hook_style": "open question", "duration_seconds": 36, "visual_style": "macro still life", "engagedViews": 205, "averageViewPercentage": 89, "averageViewDuration": 32, "likes": 29},
+    {"topic": "Demonstrating a model light sail", "topic_family": "spacecraft engineering", "hook_style": "closed question", "duration_seconds": 48, "visual_style": "editorial 3D", "engagedViews": 196, "averageViewPercentage": 54, "averageViewDuration": 25, "likes": 9},
+    {"topic": "Looking at a model heat shield", "topic_family": "spacecraft engineering", "hook_style": "closed question", "duration_seconds": 51, "visual_style": "editorial 3D", "engagedViews": 181, "averageViewPercentage": 56, "averageViewDuration": 28, "likes": 11},
+    {"topic": "A model satellite changes its orientation", "topic_family": "spacecraft engineering", "hook_style": "closed question", "duration_seconds": 55, "visual_style": "editorial 3D", "engagedViews": 200, "averageViewPercentage": 52, "averageViewDuration": 28, "likes": 7}
+  ]
+}

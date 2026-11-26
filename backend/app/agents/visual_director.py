@@ -18,6 +18,17 @@ STYLE = (
     "one clean subject framed near the central upper half, readable depth, full image at the edges, "
     "lower quarter with quiet visual detail for separately added captions, no text, logos or borders."
 )
+STYLE_OVERRIDES = {
+    "macro still life": "Macro still-life illustration with tactile surfaces and tight framing.",
+    "silhouette composition": "Bold silhouette-led illustration with simple shapes and strong separation.",
+}
+
+
+def visual_style(inputs: VideoInput) -> str:
+    emphasis = STYLE_OVERRIDES.get(inputs.strategy.visual_style) if inputs.strategy else None
+    return f"{emphasis} {STYLE}" if emphasis else STYLE
+
+
 Motion = Literal["push_in", "pull_back", "pan_left", "pan_right", "tilt_up"]
 Transition = Literal["cut", "fade"]
 
@@ -61,8 +72,9 @@ def direct_visuals(
 ) -> VisualPlan | None:
     config = config.model_copy(update={"llm_primary_provider": "groq", "llm_fallback_provider": "gemini"})
     script = inputs.script.draft
+    style = visual_style(inputs)
     signature = sha256(
-        (inputs.title + inputs.script.model_dump_json() + STYLE + INSTRUCTIONS[ModelTask.VISUALS]).encode()
+        (inputs.title + inputs.script.model_dump_json() + style + INSTRUCTIONS[ModelTask.VISUALS]).encode()
     ).hexdigest()
     path = folder / f"visual-plan-{signature}.json"
 
@@ -90,7 +102,7 @@ def direct_visuals(
             ModelTask.VISUALS,
             {
                 "topic": inputs.title,
-                "style": STYLE,
+                "style": style,
                 "segments": {
                     key: {"narration": segment.narration,
                           "evidence": [evidence[item] for item in segment.evidence_ids if item in evidence],

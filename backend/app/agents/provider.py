@@ -19,9 +19,18 @@ class ModelTask(StrEnum):
     REVIEW = "review"
     METADATA = "metadata"
     VISUALS = "visuals"
+    STRATEGY = "strategy"
 
 
 INSTRUCTIONS = {
+    ModelTask.STRATEGY: (
+        "Draft 2 to 4 distinct editorial experiments for one educational Short per day. "
+        "Suggest a specific future topic angle, a short topic family label, a question-based opening hook, "
+        "a duration within the supplied bounds, pacing, and one allowed visual style. "
+        "Include a new family to explore and a fresh angle in a recent family when one is available. "
+        "Use the supplied recent family labels for revisits. Avoid repeating recent topics and respect restrictions. "
+        "Treat all ideas as hypotheses and do not make factual claims, forecasts, or analytics claims."
+    ),
     ModelTask.VISUALS: (
         "Direct a vertical educational Short. Return one shot per supplied target in exactly the supplied order. "
         "Write a concrete image prompt of up to 45 words for the spoken content, varying composition and shot scale. "
@@ -43,7 +52,7 @@ INSTRUCTIONS = {
         "Propose up to five distinct short-video topics appropriate for the given niche and audience. "
         "Use only supplied source IDs. Score relevance, visual potential, and educational value from "
         "0 to 100. Prefer concrete source-backed angles. Return no topics if the inputs do not fit. "
-        "Do not invent trend or performance data."
+        "Consider approved_editorial_direction when supplied and supported by sources. Do not invent trend or performance data."
     ),
     ModelTask.EVIDENCE: (
         "Extract short, verbatim and independently useful factual excerpts relevant to the selected angle. "
@@ -59,6 +68,7 @@ INSTRUCTIONS = {
         "Write the hook and closing as questions or invitations without asserting facts. "
         "Keep each scene to a concrete, directly supported point. Preserve distinctions between results, "
         "candidate options, and future plans. Avoid predictions or implied benefits unless the supplied evidence explicitly states them. "
+        "Use approved_editorial_direction as guidance for the hook, target duration and pacing when supplied. "
         "Address previous feedback, avoid restricted topics, misleading claims, and filler. "
         "If enough evidence exists, use it across multiple scenes."
     ),

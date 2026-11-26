@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.schemas.research import Evidence, RankedTopic, ResearchMode, ScriptVersion, SourceDocument
 from app.schemas.settings import ChannelSettings
+from app.schemas.strategy import ApprovedStrategy
 
 
 class RunStatus(StrEnum):
@@ -69,6 +70,7 @@ class WorkflowState(BaseModel):
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     finished_at: AwareDatetime | None = None
     research_mode: ResearchMode = ResearchMode.OFFLINE
+    strategy: ApprovedStrategy | None = None
     recent_topics: list[str] = Field(default_factory=list)
     sources: list[SourceDocument] = Field(default_factory=list)
     topic_candidates: list[RankedTopic] = Field(default_factory=list)

@@ -89,7 +89,7 @@ class VideoRunner:
 
         inputs = VideoInput(
             research_id=research_id, mode=research.research_mode, title=research.selected_topic.title,
-            script=script, settings=settings, sources=research.sources,
+            script=script, settings=settings, sources=research.sources, strategy=research.strategy,
             music=self.music_from_manifest(music_manifest) if music_manifest else None,
             original_music=original_music, allow_pixabay=allow_pixabay, allow_edge=allow_edge,
             use_live_media=use_live_media,
@@ -126,7 +126,7 @@ class VideoRunner:
             raise VideoProblem("unknown_video", "No production run exists with that ID.")
         return row
 
-    def load(self, run_id: UUID) -> VideoState:
+    def load(self, run_id: UUID, *, require_artifact: bool = True) -> VideoState:
         with Session(self.engine) as session:
             row = self.row(session, run_id)
             data = None
@@ -146,7 +146,9 @@ class VideoRunner:
                 state.stage = WorkflowStage(row.stage)
                 if row.last_error:
                     state.errors.append(WorkflowError.model_validate(row.last_error))
-            if state.status is RunStatus.SUCCEEDED and (state.video_path is None or not state.video_path.is_file()):
+            if require_artifact and state.status is RunStatus.SUCCEEDED and (
+                state.video_path is None or not state.video_path.is_file()
+            ):
                 raise VideoProblem("video_artifact_missing", "The finished MP4 is missing from local storage.")
             return state
 

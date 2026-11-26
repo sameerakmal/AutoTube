@@ -176,7 +176,38 @@ Non-private publishing needs `AUTOTUBE_YOUTUBE_NONPRIVATE_ENABLED=true`. Public 
 - **OAuth testing.** External projects in Testing can authorize only listed test users, up to 100. For the YouTube scopes used here, test grants and their refresh tokens expire after seven days. Reconnect after expiration. Broader deployment may require OAuth verification for the project and scopes. [Google Auth Platform audience and testing](https://support.google.com/cloud/answer/15549945)
 - **YouTube audits.** YouTube reversed its previous audit-linked private-only upload restriction on November 2, 2026. The current default quota is shown in Cloud Console, and additional quota requires an API compliance audit. AutoTube explicitly sends the chosen visibility and defaults to private regardless of the provider. [YouTube API revision history](https://developers.google.com/youtube/data/revision_history) · [Quota and compliance audits](https://developers.google.com/youtube/data/guides/quota_and_compliance_audits)
 - **Deployment.** The current API is for a single local operator. Keep the application database, YouTube checkpoint database, and token key together. Redact callback query strings in any reverse proxy. A sustained deployment needs the provider’s periodic grant and stored-data refresh or deletion lifecycle. [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies)
-- **Pending live checks.** The pinned YouTube channel was verified using the live OAuth connection. The approved Mars render is staged as private draft revision 3 and awaits explicit authorization for the private upload test. Live LLMs require free-tier confirmation. [Project status](PROJECT_STATUS.md#phase-45--private-upload-verification)
+- **EpochByte verification.** The revision 3 Mars Short was uploaded privately during the approved Phase 4.5 verification. Both upload switches are disabled. [Project status](PROJECT_STATUS.md#phase-45--private-upload-verification-complete)
+
+## YouTube Analytics and adaptive strategy
+
+Run these commands from `backend/` using the same application database and checkpoint paths as the verified upload. `VIDEO_ID` is the local production UUID listed by `GET /api/v1/videos`.
+
+```sh
+uv run alembic upgrade head
+uv run python -m autotube analytics-collect VIDEO_ID
+uv run python -m autotube analytics-report VIDEO_ID
+uv run python -m autotube analytics-report
+```
+
+AutoTube first tries the existing channel grant. If Google reports `analytics_scope_required`, use the existing browser OAuth flow with `accept_youtube_terms=true&analytics=true` to add `yt-analytics.readonly`. If it reports `analytics_api_disabled`, enable **YouTube Analytics API** in the Google project associated with the OAuth client. The analytics commands use read-only Google calls and work with both upload switches disabled. [Google reports.query authorization](https://developers.google.com/youtube/analytics/reference/reports/query)
+
+The collector requests the first seven Pacific calendar dates for each video, through today for newer videos. It stores views, engaged views, likes, comments, shares, estimated watch minutes, average view duration in seconds, average percentage viewed, and subscribers gained on the video watch page when YouTube supplies them. A timestamped snapshot distinguishes missing metrics from reported zeros. Google may lag the requested date range or return zero report rows, especially for a private video. Recollect public videos after the first week plus the reporting delay to include them in cohort comparisons. A 12-hour cache and a stored quota cooldown limit repeat requests. Reports use snapshots from the last 30 days. Collection removes older snapshots, and disconnect or a revoked OAuth grant removes that channel's snapshots and linked evidence. [Google channel report compatibility](https://developers.google.com/youtube/analytics/channel_reports) · [YouTube Analytics metric definitions](https://developers.google.com/youtube/analytics/metrics)
+
+The report compares mature first-week public snapshots with at least 100 reported engaged views each. Each comparison needs three videos per group with the metric present. It groups by approved topic family, opening format, measured duration band, or rendered visual style where that information is available. Retention comparisons use the published average metrics. Similar exposure and complete separation are required for a signal in engagement counts. These descriptive comparisons cannot establish what caused a difference.
+
+```sh
+uv run python -m autotube strategy-propose
+uv run python -m autotube strategy-inspect STRATEGY_ID
+uv run python -m autotube strategy-history
+uv run python -m autotube strategy-decide STRATEGY_ID --approve 0 --note "Test this angle in the next Short."
+uv run python -m autotube run --live --strategy STRATEGY_ID
+```
+
+Approve a zero-based recommendation index or record a rejection with `--reject --note "Reason"`. The decision is final for that draft. Research receives the topic and family, script generation receives hook, duration, and pacing guidance, and Visual Director receives the approved visual style. Existing source, script review, render, and publication controls still apply.
+
+The strategy agent uses confirmed free-tier Groq first, then Gemini under the existing daily API request budget. A local cold-start mode covers provider or budget failures and runs without external model calls. YouTube measurements stay local. AutoTube matches candidate ideas to relevant observations after generation and records the supporting snapshot references, reasoning, and confidence. Confidence describes available evidence for trying the idea. Each idea remains an experiment. The production goal is one Short per day with a zero paid-services budget.
+
+For the EpochByte validation, the Mars Short remained private. Both Google endpoints returned HTTP 200 and Analytics returned zero rows. The [synthetic analytics fixture](fixtures/analytics_synthetic.json) is used only by tests and contains invented measurements.
 
 ## Verification
 

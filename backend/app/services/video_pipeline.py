@@ -5,7 +5,7 @@ import httpx
 from app.agents.provider import ModelTask, utc_now
 from app.agents.routing import build_model, configured_providers
 from app.agents.research import estimated_duration, evaluate_script
-from app.agents.visual_director import STYLE, direct_visuals, shot_targets
+from app.agents.visual_director import direct_visuals, shot_targets, visual_style
 from app.core.config import AppConfig
 from app.graph.state import RunStatus, WorkflowStage
 from app.graph.video_state import VideoState
@@ -67,7 +67,7 @@ class VideoPipeline:
             if asset is None:
                 shot = plan.shots[index] if plan else None
                 if shot is not None and images is not None:
-                    prompt = f"{shot.prompt.strip()} {STYLE}"
+                    prompt = f"{shot.prompt.strip()} {visual_style(inputs)}"
                     result = images.generate(state.run_id, target.key, prompt)
                     if result:
                         path, key = result
@@ -204,7 +204,9 @@ class VideoPipeline:
         inputs = state.inputs
         settings, original = inputs.settings, inputs.script
         actual = state.measurements_seconds[-1]
-        desired = (settings.min_duration_seconds + settings.max_duration_seconds) / 2
+        desired = inputs.strategy.duration_seconds if inputs.strategy else (
+            settings.min_duration_seconds + settings.max_duration_seconds
+        ) / 2
         word_count = sum(len(segment.narration.split()) for segment in original.draft.segments().values())
         word_target = max(1, round(word_count * desired / actual))
         evidence = [item.model_dump(mode="json") for item in original.evidence]
@@ -214,6 +216,9 @@ class VideoPipeline:
                 "topic": inputs.title, "audience": settings.target_audience, "language": settings.language,
                 "duration_seconds": [settings.min_duration_seconds, settings.max_duration_seconds],
                 "narration_speed": settings.narration_speed, "restrictions": settings.restricted_topics,
+                **({"approved_editorial_direction": inputs.strategy.model_dump(
+                    include={"hook", "pacing", "duration_seconds"}, mode="json",
+                )} if inputs.strategy else {}),
                 "evidence": evidence, "previous_script": original.draft.model_dump(mode="json"),
                 "feedback": [f"The previous voiceover measured {actual:.2f} seconds. Aim for about {word_target} spoken words."],
             },

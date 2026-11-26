@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session
 from app.agents.provider import utc_now
 from app.core.config import AppConfig
 from app.models.database import (
-    YouTubeConnectionRow, YouTubeOAuthStateRow, YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
+    AnalyticsCooldownRow, AnalyticsSnapshotRow, StrategyRunRow, YouTubeConnectionRow, YouTubeOAuthStateRow,
+    YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
 )
 from app.schemas.youtube import PublicationStatus
 from app.tools.youtube import (
-    CHANNEL_ID, OAUTH_AUTHORIZE, OAUTH_REVOKE, OAUTH_TOKEN, PLAYLIST_ID, SCOPES, YOUTUBE_API,
+    ANALYTICS_SCOPE, CHANNEL_ID, OAUTH_AUTHORIZE, OAUTH_REVOKE, OAUTH_TOKEN, PLAYLIST_ID, SCOPES, YOUTUBE_API,
     YouTubeProblem, check_youtube, response_json, send,
 )
 
@@ -55,6 +56,7 @@ class Grant:
     access_token: str = field(repr=False)
     refresh_token: str = field(repr=False)
     expires_at: datetime
+    scopes: tuple[str, ...] = SCOPES
 
 
 def digest(value: str) -> str:
@@ -85,7 +87,7 @@ class YouTubeOAuth:
         self.config = config
         self.client = client
 
-    def begin(self) -> tuple[str, str]:
+    def begin(self, *, analytics: bool = False) -> tuple[str, str]:
         client_id, _, redirect = oauth_config(self.config)
         vault = CredentialVault(self.config)
         state, browser, verifier = token_urlsafe(32), token_urlsafe(32), token_urlsafe(48)
@@ -96,14 +98,14 @@ class YouTubeOAuth:
             session.execute(delete(YouTubeOAuthStateRow).where(YouTubeOAuthStateRow.expires_at <= now))
             session.add(YouTubeOAuthStateRow(
                 digest=hashed_state, browser_digest=digest(browser),
-                encrypted_verifier=vault.seal(f"oauth:{hashed_state}", verifier),
+                encrypted_verifier=vault.seal(f"oauth:{hashed_state}", f"{verifier}:analytics" if analytics else verifier),
                 expires_at=now + STATE_LIFETIME,
             ))
             session.commit()
         params = {
             "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-            "scope": " ".join(SCOPES), "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
-            "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false",
+            "scope": " ".join((*SCOPES, ANALYTICS_SCOPE) if analytics else SCOPES), "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
+            "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true" if analytics else "false",
         }
         return f"{OAUTH_AUTHORIZE}?{urlencode(params)}", browser
 
@@ -127,7 +129,8 @@ class YouTubeOAuth:
         return vault.unseal(f"oauth:{hashed}", verifier)
 
     def token_request(
-        self, parameters: dict[str, str], *, old_refresh: str | None = None,
+        self, parameters: dict[str, str], *, old_grant: Grant | None = None,
+        expected_scopes: tuple[str, ...] = SCOPES,
     ) -> Grant:
         client_id, secret, _ = oauth_config(self.config)
         response = send(self.client, "POST", OAUTH_TOKEN, data={
@@ -140,11 +143,12 @@ class YouTubeOAuth:
             if payload.get("error") == "invalid_grant":
                 raise YouTubeProblem("oauth_invalid_grant", "The Google grant expired or was revoked. Reconnect the channel.")
             raise YouTubeProblem("oauth_token_rejected", "Google rejected the OAuth request.", 502)
-        access, refresh = payload.get("access_token"), payload.get("refresh_token", old_refresh)
+        access = payload.get("access_token")
+        refresh = payload.get("refresh_token", old_grant.refresh_token if old_grant else None)
         expiry = payload.get("expires_in")
         scopes = payload.get("scope")
-        if scopes is not None and (not isinstance(scopes, str) or not set(SCOPES).issubset(scopes.split())):
-            raise YouTubeProblem("oauth_scope_missing", "Grant the upload and read-only YouTube permissions.")
+        if scopes is not None and (not isinstance(scopes, str) or not set(expected_scopes).issubset(scopes.split())):
+            raise YouTubeProblem("oauth_scope_missing", "Grant the requested YouTube permissions.")
         token_type = payload.get("token_type")
         if (
             not isinstance(token_type, str) or token_type.lower() != "bearer"
@@ -153,11 +157,14 @@ class YouTubeOAuth:
             or type(expiry) is not int or not 1 <= expiry <= 86400
         ):
             raise YouTubeProblem("oauth_tokens_incomplete", "Google did not return a usable offline authorization grant.", 502)
-        return Grant(access, refresh, utc_now() + timedelta(seconds=expiry))
+        assumed_scopes = old_grant.scopes if old_grant else expected_scopes
+        granted_scopes = tuple(scopes.split()) if scopes is not None else assumed_scopes
+        return Grant(access, refresh, utc_now() + timedelta(seconds=expiry), granted_scopes)
 
     def save_grant(self, row: YouTubeConnectionRow, grant: Grant) -> None:
         row.encrypted_tokens = CredentialVault(self.config).seal(f"grant:{row.channel_id}", json.dumps({
             "access": grant.access_token, "refresh": grant.refresh_token, "expiry": grant.expires_at.isoformat(),
+            "scopes": grant.scopes,
         }))
 
     def open_grant(self, row: YouTubeConnectionRow) -> Grant:
@@ -166,7 +173,8 @@ class YouTubeOAuth:
         raw = CredentialVault(self.config).unseal(f"grant:{row.channel_id}", row.encrypted_tokens)
         try:
             values = json.loads(raw)
-            return Grant(values["access"], values["refresh"], datetime.fromisoformat(values["expiry"]))
+            return Grant(values["access"], values["refresh"], datetime.fromisoformat(values["expiry"]),
+                         tuple(values.get("scopes", SCOPES)))
         except (KeyError, ValueError, TypeError):
             raise YouTubeProblem("youtube_decryption", "The saved OAuth grant is invalid.", 503) from None
 
@@ -182,13 +190,13 @@ class YouTubeOAuth:
     def connect(
         self, *, state: str | None, browser: str | None, code: str | None, error: str | None,
     ) -> str:
-        verifier = self.consume(state, browser)
+        verifier, _, purpose = self.consume(state, browser).partition(":")
         if error or not code or len(code) > 4096:
             raise YouTubeProblem("oauth_denied", "Google authorization was cancelled or rejected.", 400)
         _, _, redirect = oauth_config(self.config)
         grant = self.token_request({
             "grant_type": "authorization_code", "code": code, "redirect_uri": redirect, "code_verifier": verifier,
-        })
+        }, expected_scopes=(*SCOPES, ANALYTICS_SCOPE) if purpose == "analytics" else SCOPES)
         response = send(self.client, "GET", f"{YOUTUBE_API}/channels", params={
             "part": "contentDetails", "mine": "true", "maxResults": 2,
         }, headers={"Authorization": f"Bearer {grant.access_token}"})
@@ -218,6 +226,8 @@ class YouTubeOAuth:
                 row = YouTubeConnectionRow(id=1, channel_id=channel, uploads_playlist_id=playlist)
                 session.add(row)
             row.uploads_playlist_id = playlist
+            if ANALYTICS_SCOPE not in grant.scopes:
+                self.forget_analytics(session, channel)
             self.save_grant(row, grant)
             session.commit()
         return channel
@@ -231,13 +241,16 @@ class YouTubeOAuth:
             try:
                 updated = self.token_request({
                     "grant_type": "refresh_token", "refresh_token": grant.refresh_token,
-                }, old_refresh=grant.refresh_token)
+                }, old_grant=grant)
             except YouTubeProblem as problem:
                 if problem.code == "oauth_invalid_grant":
+                    self.forget_analytics(session, row.channel_id)
                     row.encrypted_tokens = None
                     session.commit()
                     raise YouTubeProblem("youtube_reconnect", str(problem), 409, temporary=True) from None
                 raise
+            if ANALYTICS_SCOPE in grant.scopes and ANALYTICS_SCOPE not in updated.scopes:
+                self.forget_analytics(session, row.channel_id)
             self.save_grant(row, updated)
             session.commit()
             return updated.access_token
@@ -274,7 +287,21 @@ class YouTubeOAuth:
         return revoked
 
     @staticmethod
+    def forget_analytics(session: Session, channel_id: str) -> None:
+        session.execute(delete(AnalyticsSnapshotRow).where(AnalyticsSnapshotRow.channel_id == channel_id))
+        session.execute(delete(AnalyticsCooldownRow).where(AnalyticsCooldownRow.channel_id == channel_id))
+        for strategy in session.scalars(select(StrategyRunRow).where(StrategyRunRow.channel_id == channel_id)):
+            strategy.evidence = {}
+            strategy.channel_id = None
+            strategy.recommendations = [
+                {**item, "evidence_ids": [], "observations": [], "confidence": 0.25,
+                 "rationale": "Try this distinct editorial direction as an untested experiment."}
+                if item["evidence_ids"] else item for item in strategy.recommendations
+            ]
+
+    @staticmethod
     def forget_remote_data(session: Session, channel_id: str) -> None:
+        YouTubeOAuth.forget_analytics(session, channel_id)
         uploads = list(session.scalars(select(YouTubeUploadRow).where(YouTubeUploadRow.channel_id == channel_id)))
         for upload in uploads:
             publication = session.get(YouTubePublicationRow, upload.video_id)

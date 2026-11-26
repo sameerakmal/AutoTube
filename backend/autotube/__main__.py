@@ -1,20 +1,31 @@
 import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.agents.provider import ResearchProblem
+from app.api.youtube import google_client
 from app.core.config import AppConfig
+from app.core.youtube_logging import install_youtube_log_redaction
 from app.database.session import create_database_engine
 from app.graph.state import RunStatus
+from app.models.database import StrategyRunRow
 from app.schemas.research import ResearchMode
+from app.services.analytics_reports import performance_report
 from app.services.research_runs import ResearchRunner
+from app.services.strategies import decide_strategy, propose_strategy, read_strategy, strategy_view
 from app.services.video_runs import VideoRunner
+from app.services.youtube_analytics import YouTubeAnalytics
+from app.services.youtube_oauth import YouTubeOAuth
 from app.tools.video_tools import VideoProblem
+from app.tools.youtube import YouTubeProblem
 
 
 def add_render_options(command: argparse.ArgumentParser) -> None:
@@ -26,12 +37,27 @@ def add_render_options(command: argparse.ArgumentParser) -> None:
 
 
 def main() -> int:
+    install_youtube_log_redaction()
     parser = argparse.ArgumentParser(prog="python -m autotube")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Start a source-to-script research run")
     mode = run.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="Use synthetic offline fixtures")
     mode.add_argument("--live", action="store_true", help="Use approved RSS sources and Gemini")
+    run.add_argument("--strategy", type=UUID, help="Use an operator-approved strategy recommendation")
+    collect = commands.add_parser("analytics-collect", help="Read YouTube Analytics for one verified upload")
+    collect.add_argument("video_id", type=UUID)
+    report = commands.add_parser("analytics-report", help="Analyze locally collected YouTube Analytics")
+    report.add_argument("video_id", type=UUID, nargs="?")
+    commands.add_parser("strategy-propose", help="Draft editorial experiments for operator review")
+    commands.add_parser("strategy-history", help="List the latest strategy drafts and decisions")
+    commands.add_parser("strategy-inspect").add_argument("strategy_id", type=UUID)
+    decision = commands.add_parser("strategy-decide", help="Record one final approval or rejection")
+    decision.add_argument("strategy_id", type=UUID)
+    choice = decision.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--approve", type=int, metavar="INDEX", help="Approve the zero-based recommendation index")
+    choice.add_argument("--reject", action="store_true")
+    decision.add_argument("--note", required=True)
     for command in ("resume", "inspect"):
         commands.add_parser(command).add_argument("run_id", type=UUID)
     video = commands.add_parser("video", help="Render a video from a completed research run")
@@ -52,6 +78,42 @@ def main() -> int:
     video_runner = VideoRunner(engine, config)
     run_id = getattr(args, "run_id", None)
     try:
+        if args.command == "analytics-collect":
+            with google_client() as client:
+                result = YouTubeAnalytics(YouTubeOAuth(engine, config, client)).collect(args.video_id)
+            print(result.model_dump_json(indent=2))
+            if result.reason in {
+                "analytics_scope_required", "analytics_api_disabled", "youtube_reconnect", "analytics_quota",
+                "youtube_network", "analytics_unavailable", "oauth_unavailable",
+            }:
+                return 2
+            return int(result.reason not in {
+                None, "no_report_rows", "no_report_rows_yet", "metrics_unavailable", "reporting_delay_possible",
+                "future_video_date", "video_unavailable",
+            })
+        if args.command == "analytics-report":
+            print(performance_report(engine, config, args.video_id).model_dump_json(indent=2))
+            return 0
+        if args.command == "strategy-propose":
+            with google_client() as client:
+                result = propose_strategy(engine, config, client)
+            print(result.model_dump_json(indent=2))
+            return 0
+        if args.command == "strategy-decide":
+            result = decide_strategy(engine, args.strategy_id, args.approve, args.note)
+            print(result.model_dump_json(indent=2))
+            return 0
+        if args.command in {"strategy-history", "strategy-inspect"}:
+            with Session(engine) as session:
+                if args.command == "strategy-inspect":
+                    result = strategy_view(session, read_strategy(session, args.strategy_id))
+                    print(result.model_dump_json(indent=2))
+                else:
+                    rows = session.scalars(select(StrategyRunRow).order_by(
+                        StrategyRunRow.created_at.desc(), StrategyRunRow.id.desc(),
+                    ).limit(30))
+                    print(json.dumps([strategy_view(session, row).model_dump(mode="json") for row in rows], indent=2))
+            return 0
         if args.command in {"demo", "video", "video-resume", "video-inspect", "video-rerender"}:
             if args.command in {"demo", "video"}:
                 if args.command == "demo":
@@ -73,14 +135,16 @@ def main() -> int:
             state = video_runner.load(run_id) if args.command == "video-inspect" else video_runner.resume(run_id)
         else:
             if args.command == "run":
-                run_id = runner.create(ResearchMode.OFFLINE if args.dry_run else ResearchMode.LIVE)
+                run_id = runner.create(
+                    ResearchMode.OFFLINE if args.dry_run else ResearchMode.LIVE, strategy_id=args.strategy,
+                )
                 print(f"Research run {run_id}", file=sys.stderr, flush=True)
             state = runner.load(run_id) if args.command == "inspect" else runner.resume(run_id)
         print(state.model_dump_json(indent=2))
         if args.command in {"inspect", "video-inspect"} or state.status is RunStatus.SUCCEEDED:
             return 0
         return 2 if state.status is RunStatus.PAUSED else 1
-    except (ResearchProblem, VideoProblem) as problem:
+    except (ResearchProblem, VideoProblem, YouTubeProblem) as problem:
         print(f"{problem.code}: {problem}", file=sys.stderr)
         return 1
     except ValidationError as problem:
