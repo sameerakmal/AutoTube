@@ -79,7 +79,9 @@ flowchart LR
     LangGraph --> LLM["Groq / Gemini JSON schemas"]
     LangGraph --> Images["Cloudflare Workers AI"]
     Images --- Ledger[("Neuron reservations")]
-    Runners --> YouTube["OAuth, resumable upload, verified receipts"]
+    Runners --> Gate9["Autonomous publishing safety gate"]
+    Gate9 --> YouTube["OAuth, resumable private upload and public readback"]
+    Runners --> YouTube
     YouTube --> Analytics["Stored analytics snapshots"]
     Analytics --> Strategy["Descriptive cohorts and strategy hypotheses"]
     Strategy -->|Operator-approved direction| Runners
@@ -109,7 +111,10 @@ flowchart TD
     Narrate --> Render["Render candidate"]
     Render --> QA{"Decode, media and sync QA"}
     QA -->|Recoverable issue| Render
-    QA -->|Pass| Review{"Human review interrupt"}
+    QA -->|Manual or semi-autonomous| Review{"Human review interrupt"}
+    QA -->|Fully autonomous| AutoReview{"Publishing safety gate"}
+    AutoReview -->|Pass| Private["Private upload, verify processing, then release"]
+    AutoReview -->|Fail| Failed
     Review -->|Request revision| Shots
     Review -->|Approve| Consent["Separate explicit upload authorization"]
 ```
@@ -117,3 +122,33 @@ flowchart TD
 A pause keeps the workflow thread and pending stage. The application DB is authoritative for external side effects, including reservations, approvals and upload receipts. Checkpoint replay restores production inputs and intermediate decisions. File promotion, durable counters, uniqueness constraints and workspace locks cover different failure windows. Keep all database files and the original artifact paths together for recovery. Phase 8 enabled declared foreign keys on every application SQLite connection and routed full upload acknowledgements without a receipt to marker reconciliation.
 
 The elapsed-time scheduler, RSS fetcher, quota reservations, fallback rules, and renderer use fixed application logic. The model determines candidate topics, excerpts, script wording, critique, visual prompts, and optional strategy drafts through typed responses. The domain and recovery details are summarized in the [evaluation](evaluation.md).
+
+## Phase 9 decisions
+
+- **Persistent controls.** Migration `0009_autonomous_publishing` adds operating mode, optional earliest release time, one-time authorization, emergency stop, suspension, safety results and release receipts. The audit table records settings changes, authorization, workflow transitions, attempts, gate outcomes and release verification. The migration disables the inherited schedule and preserves existing run, review and upload rows.
+- **Workflow ownership.** The journal freezes the mode at reservation. Manual and semi-autonomous runs still use the human review interrupt. Scheduled public runs require a passing safety result and express approval of the exact MP4 SHA-256 and complete YouTube request for EpochByte.
+- **Gate.** The research critic checks cited facts. The publication gate checks evidence snapshots and two references, media provenance, variety, an MP4 digest and duplicate topics, render QA, speech and captions. A text critic evaluates claims, copy, policy risk, originality and audience. A second model examines the actual illustration contact sheet. Uncertain or failed checks block upload. Metadata-only failures allow one correction and another review. Graph-level corrections handle evidence, script and audiovisual faults.
+- **Remote state.** One channel-scoped marker and the resumable transfer journal cover interruptions. The mutation lock checks the IST slot and emergency controls before transfer. The final chunk and the public slot reservation are journaled together. The public `videos.insert` requests both content disclosures. Owner readback checks the ID, channel, marker, public visibility, successful processing and disclosures. Ambiguous mutations reserve capacity until reconciliation.
+- **Analytics.** Each autonomous day collects cached or eligible snapshots for up to 12 recent verified public uploads. First-week cohorts require at least three eligible videos per group and 100 engaged views per video. Observational evidence can guide an editorial trial, such as narration pacing or metadata presentation. The dashboard can report a publishing window with a qualifying observation. The chosen schedule remains under operator control. Cold-start direction stays in effect when metrics are absent or the samples are insufficient.
+
+```mermaid
+flowchart TD
+    Timer["Daily scheduler or Run now"] --> Journal["Reserve the local day"]
+    Journal --> Analytics["Collect eligible analytics"]
+    Analytics --> Strategy["Choose approved or evidence-backed direction"]
+    Strategy --> Research["LangGraph topic, research and evidence"]
+    Research --> Script["Script and independent critic"]
+    Script --> Production["Visual Director, illustrations, narration and captions"]
+    Production --> Render["FFmpeg render and QA"]
+    Render --> Mode{"Reserved operating mode"}
+    Mode -->|Manual or semi-autonomous| Review["Existing human review and upload authorization"]
+    Mode -->|Fully autonomous| Gate{"Publishing safety gate"}
+    Gate -->|Eligible correction| Gate
+    Gate -->|Fail or uncertain| Skip["Record the reason and skip release"]
+    Gate -->|Pass| Approval["Review and approve exact Short and YouTube metadata"]
+    Approval --> Slot{"17:00 IST slot and emergency controls"}
+    Slot -->|Authorized| Release["Resumable public videos.insert"]
+    Release --> Readback["Verify public visibility, processing, identity and disclosures"]
+    Readback --> Receipt["Save YouTube URL and timestamp"]
+    Receipt --> Analytics
+```

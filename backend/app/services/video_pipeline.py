@@ -29,12 +29,14 @@ class VideoPipeline:
         self.reserve = reserve
         self.reserve_llm = lambda _model: self.reserve()
         self.record_llm_usage = None
+        self.allow_additional_image_run = False
+        self.replacement_prompts: dict[str, str] = {}
         self.tools = VideoTools(config)
         self.kokoro = KokoroSpeech(config)
 
     def select_media(self, state: VideoState) -> None:
         if state.inputs.mode is ResearchMode.LIVE or state.inputs.use_live_media:
-            if self.config.stock_media_enabled:
+            if self.config.stock_media_enabled and not state.inputs.autonomous:
                 self.select_legacy_media(state, stock=True)
             else:
                 self.select_directed_media(state)
@@ -56,7 +58,9 @@ class VideoPipeline:
             return
         plan = direct_visuals(self.config, self.client, inputs, targets, self.folder,
                               self.reserve_llm, self.record_llm_usage) if inputs.mode is ResearchMode.LIVE else None
-        images = CloudflareImages(self.config, self.client) if plan else None
+        # A correction reuses reviewed audio and stays within the original Cloudflare allocation.
+        local_correction = inputs.autonomous and inputs.reviewed_audio is not None
+        images = CloudflareImages(self.config, self.client) if plan and not local_correction else None
         state.media = []
         script = inputs.script.draft
         scene_keywords = {
@@ -67,8 +71,12 @@ class VideoPipeline:
             if asset is None:
                 shot = plan.shots[index] if plan else None
                 if shot is not None and images is not None:
-                    prompt = f"{shot.prompt.strip()} {visual_style(inputs)}"
-                    result = images.generate(state.run_id, target.key, prompt)
+                    quota_options = {"strict_quota": True} if inputs.autonomous else {}
+                    if self.allow_additional_image_run:
+                        quota_options["allow_additional_run"] = True
+                    brief = self.replacement_prompts.get(str(index + 1), shot.prompt)
+                    prompt = f"{brief.strip()} {visual_style(inputs)}"
+                    result = images.generate(state.run_id, target.key, prompt, **quota_options)
                     if result:
                         path, key = result
                         asset = MediaAsset(
@@ -82,11 +90,14 @@ class VideoPipeline:
                             ),
                         )
                 if asset is None:
+                    if str(index + 1) in self.replacement_prompts:
+                        raise VideoProblem("illustration_repair_failed", "Could not generate a corrected illustration within the free image allowance.")
                     keywords = scene_keywords.get(target.segment, [inputs.title])
                     offset = int(target.fraction * len(keywords))
                     keywords = keywords[offset:] + keywords[:offset]
                     asset = original_shot(
-                        target.segment, keywords, self.folder / f"illustration-{index}.png", variant=index,
+                        target.segment, keywords, self.folder / f"illustration-{index}.png",
+                        variant=index + (len(targets) if local_correction else 0),
                     )
                 asset.start_fraction = target.fraction
                 if shot is not None:

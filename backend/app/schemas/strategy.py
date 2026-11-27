@@ -47,12 +47,19 @@ class VideoPerformance(BaseModel):
     hook_style: str | None = None
     duration_seconds: float | None = None
     visual_style: str | None = None
+    narration_pacing: str | None = None
+    title_style: str | None = None
+    description_style: str | None = None
+    publishing_window: str | None = None
     eligible: bool
     limitations: list[str]
 
 
 class PerformanceComparison(BaseModel):
-    dimension: Literal["topic_family", "hook_style", "duration", "visual_style"]
+    dimension: Literal[
+        "topic_family", "hook_style", "duration", "visual_style", "narration_pacing", "title_style",
+        "description_style", "publishing_window",
+    ]
     metric: str
     groups: dict[str, list[UUID]]
     higher_group: str | None = None

@@ -69,12 +69,17 @@ describe('operator dashboard', () => {
         retries: { generate_script: 1 }, errors: [{
           stage: 'evaluate_script', code: 'provider_unavailable', retryable: true, message: 'The provider is unavailable.',
         }],
-        decision: null, notes: [], scripts: [], sources: [], strategy: null, videos: [],
+        decision: null, notes: [
+          'Approved feed returned HTTP 503.', 'Switched to Lunar phases after evidence recovery.',
+        ], scripts: [], sources: [], strategy: null, videos: [],
       })
       return response({}, 404)
     })
     expect(await screen.findByText('The provider is unavailable.')).toBeTruthy()
     expect(screen.getByText('Routed to Evaluate script')).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Research activity' })).toBeTruthy()
+    expect(screen.getByText('Approved feed returned HTTP 503.')).toBeTruthy()
+    expect(screen.getByText('Switched to Lunar phases after evidence recovery.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Resume workflow' }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/runs/example/resume', expect.objectContaining({ method: 'POST' })))
     expect(await screen.findByText('Workflow recovery requested.')).toBeTruthy()
@@ -141,7 +146,7 @@ describe('operator dashboard', () => {
 
 describe('daily automation', () => {
   it('saves a schedule, displays real retry state and requests recovery', async () => {
-    let schedule = { enabled: false, local_time: '09:00', timezone: 'Asia/Kolkata' }
+    let schedule = { enabled: false, local_time: '17:00', timezone: 'Asia/Kolkata', mode: 'semi_autonomous' }
     const execution = {
       id: 'daily-run', day: '2026-11-26', timezone: 'Asia/Kolkata', trigger: 'scheduled',
       status: 'retry_wait', stage: 'collect_evidence', attempts: 1, scheduled_for: time, attempted_at: time,
@@ -172,7 +177,7 @@ describe('daily automation', () => {
     fireEvent.change(screen.getByLabelText('IANA time zone'), { target: { value: 'Europe/London' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/automation', expect.objectContaining({
-      method: 'PUT', body: '{"enabled":true,"local_time":"21:15","timezone":"Europe/London"}',
+      method: 'PUT', body: '{"enabled":true,"local_time":"21:15","timezone":"Europe/London","mode":"semi_autonomous","publish_time":null,"public_enabled":false}',
     })))
     fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/dashboard/automation/run', expect.objectContaining({ method: 'POST' })))

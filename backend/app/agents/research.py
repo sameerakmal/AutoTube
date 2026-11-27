@@ -64,19 +64,20 @@ def rank_topics(
         ]
         timeliness = max(0, 100 - min(ages) * 3) if ages else 0
         distinct_hosts = {source.url.host for source in linked}
-        coverage = 100 if len(distinct_hosts) >= 2 else 60
+        usable = {normalized(source.text) for source in linked if len(normalized(source.text).split()) >= 8}
+        coverage = 0 if not usable else 40 if len(usable) == 1 else 85 if len(distinct_hosts) == 1 else 100
         novelty = round((1 - similarity) * 100)
         score = round(
-            0.35 * topic.relevance + 0.15 * topic.visual_potential
-            + 0.20 * topic.educational_value + 0.10 * novelty
-            + 0.15 * coverage + 0.05 * timeliness
+            0.30 * topic.relevance + 0.15 * topic.visual_potential
+            + 0.15 * topic.educational_value + 0.10 * novelty
+            + 0.25 * coverage + 0.05 * timeliness
         )
         ranked.append(RankedTopic(
             **(topic.model_dump() | {"source_ids": ids}),
             score=score, timeliness=timeliness, novelty=novelty, source_coverage=coverage,
             selection_reason=(
                 f"Relevance {topic.relevance}, educational value {topic.educational_value}, "
-                f"visual potential {topic.visual_potential}, {len(linked)} approved source entries. "
+                f"visual potential {topic.visual_potential}, {len(linked)} approved source entries and {len(usable)} distinct usable passages. "
                 f"{'Publication dates informed timeliness.' if ages else 'Publication dates unavailable.'}"
             ),
         ))

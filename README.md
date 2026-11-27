@@ -319,15 +319,21 @@ npm --prefix frontend run build
 
 ## Daily automation
 
-Open **Automation** in the dashboard to configure a daily execution time and IANA time zone. A fresh database starts disabled at 09:00 Asia/Kolkata. Enabling or changing the schedule applies from the next eligible wall-clock slot. **Run now** can reserve today's slot while the schedule is disabled. A repeated request returns the existing slot. Use **Recover workflow** when a saved run is eligible.
+Open **Automation** in the dashboard. A fresh workspace starts in Manual mode with daily automation disabled, a **17:00 Asia/Kolkata** release slot, and a daily limit of one public Short. Run generation earlier to leave time for preview and approval.
 
-The schedule makes one Short at a time. It coalesces missed slots after sleep, shutdown, or service interruption, and prefers a checkpointed retry to launching fresh production. Retries are limited to three total attempts, with 60-second then 120-second minimum waits. Provider cooldowns can extend those waits. An exhausted shared request budget pauses until the next UTC day. Disabling the schedule pauses automatic starts and retries. An accepted manual run or a running attempt can still finish.
+| Mode | Generation | Publishing |
+| --- | --- | --- |
+| Manual | Run now or Content Studio | Human review and explicit upload authorization |
+| Semi-autonomous | Daily schedule or Run now | Human review and explicit upload authorization |
+| Scheduled public publishing | Daily schedule or Run now | Automated safety gate, approval of the exact Short, direct public upload, and verification of visibility, processing and disclosures |
 
-Scheduled workflows use the Analytics Agent's stored YouTube snapshots and the latest eligible, unused approved recommendation. When none is available, the Strategy Agent can leave a new draft for review and the regular research pipeline proceeds with source-backed topic selection. Research and the critic gate the script. Visual Director, Cloudflare or local illustrations, Kokoro, FFmpeg, and QA produce the review artifact. Successful videos enter the revision-bound Approval Queue with private visibility and an undecided approval. Both YouTube upload switches remain disabled.
+Turning off daily automation pauses scheduled work. Turning off autonomous publishing pauses the fully autonomous path. Switch to Semi-autonomous to continue making drafts for human review. Emergency stop blocks new YouTube writes, including from manual routes, and permits read-only reconciliation of in-flight writes. After three consecutive terminal failures or skips, inspect history and reset controls before reenabling them. **Run now** shares the daily generation slot and can catch up after 17:00. The scheduler coalesces missed days and uses saved checkpoints.
 
-The dashboard shows the next slot or retry, recent results, checkpoint links, duration, local resource use, the shared daily request ledger, and Cloudflare's 9,000-Neuron daily budget. Automated analytics reads local snapshots to avoid quota calls. Local MFLUX remains disabled.
+Research and script critique verify source evidence. Visual Director and Cloudflare or Pillow produce topic-specific images. Kokoro, captions, original music, and FFmpeg produce a 1080 × 1920 MP4 at 30 FPS. Autonomous publishing also checks provenance, duplicate or repetitive material, actual illustration samples, audiovisual QA, metadata claims, audience, and disclosure. A bounded metadata correction and existing graph recovery can fix some failures. The automated checks reduce risk. YouTube policy and rights eligibility still depend on the content and platform.
 
-See [deployment and recovery](docs/deployment.md) for the macOS login service, backups, log rotation, safe scratch retention, Docker setup, and verified free-hosting limits.
+The Automation page shows the current stages, public slot, YouTube link after verification, retries, safety findings, quota and execution audit. Groq is the default text provider and Gemini the fallback. Gemini also reviews a small labeled contact sheet for autonomous releases. Cloudflare retains a 9,000-Neuron UTC daily limit. Stock media and local MFLUX are off by default. The paid-services budget is ₹0.
+
+Use the [EpochByte activation and recovery runbook](docs/deployment.md#activate-epochbyte-autonomous-publishing) to verify the existing OAuth grant, review a direct public draft and operate the daily schedule.
 
 ## Verification
 

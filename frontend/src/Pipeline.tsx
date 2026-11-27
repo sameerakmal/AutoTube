@@ -89,7 +89,12 @@ function WorkflowDetail({ id }: { id: string }) {
             {data.unavailable && <div className="notice error">{data.unavailable}</div>}
             {data.dispatch_error && <div className="notice error" role="alert">{data.dispatch_error.message}</div>}
             <Diagnostics errors={data.errors} retries={data.retries} />
-            {data.notes.map((note, index) => <p className="muted" key={index}>{note}</p>)}
+            {data.notes.length > 0 && <section aria-label="Research activity">
+              <h3>Research activity</h3>
+              <ol className="stack">
+                {data.notes.map((note, index) => <li className="muted" key={index}>{note}</li>)}
+              </ol>
+            </section>}
           </div>
         </Panel>
         <Panel title="Critic feedback"><div className="panel-body stack">

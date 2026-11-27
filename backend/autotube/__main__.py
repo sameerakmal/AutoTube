@@ -18,10 +18,12 @@ from app.core.execution import media_lock, workspace_lock
 from app.core.youtube_logging import install_youtube_log_redaction
 from app.database.session import create_database_engine
 from app.graph.state import RunStatus
-from app.models.database import AutomationRunRow, AutomationSettingsRow, StrategyRunRow
+from app.models.database import AutomationRunRow, AutomationSettingsRow, StrategyRunRow, YouTubePublicationRow
 from app.schemas.research import ResearchMode
 from app.services.analytics_reports import performance_report
+from app.services import autonomous_release
 from app.services.automation import Scheduler, daily_slot, open_run
+from app.services.publishing_controls import EPOCHBYTE, PUBLIC_TEST
 from app.services.dashboard_jobs import dispatch_path, production_id
 from app.services.maintenance import backup, prune_temporary_artifacts, restore
 from app.services.research_runs import ResearchRunner
@@ -29,8 +31,9 @@ from app.services.strategies import decide_strategy, propose_strategy, read_stra
 from app.services.video_runs import VideoRunner
 from app.services.youtube_analytics import YouTubeAnalytics
 from app.services.youtube_oauth import YouTubeOAuth
+from app.services.youtube_uploads import direct_package
 from app.tools.video_tools import VideoProblem
-from app.tools.youtube import YouTubeProblem
+from app.tools.youtube import ANALYTICS_SCOPE, SCOPES, YOUTUBE_API, YouTubeProblem, check_youtube, response_json, send
 
 
 def add_render_options(command: argparse.ArgumentParser) -> None:
@@ -50,6 +53,18 @@ def main() -> int:
     mode.add_argument("--dry-run", action="store_true", help="Use synthetic offline fixtures")
     mode.add_argument("--live", action="store_true", help="Use approved RSS sources and Gemini")
     run.add_argument("--strategy", type=UUID, help="Use an operator-approved strategy recommendation")
+    preflight = commands.add_parser("youtube-publishing-check", help="Inspect EpochByte OAuth without uploading or changing visibility")
+    preflight.add_argument("--refresh", action="store_true", help="Verify a token refresh and channel read against Google")
+    inspect_public = commands.add_parser("youtube-public-draft", help="Show the exact public upload package")
+    inspect_public.add_argument("run_id", type=UUID)
+    approve_public = commands.add_parser("youtube-approve-public", help="Authorize this exact direct public YouTube upload")
+    approve_public.add_argument("run_id", type=UUID)
+    approve_public.add_argument("--approval-sha256", required=True)
+    approve_public.add_argument("--certify-community-guidelines", action="store_true", required=True)
+    reconcile_public = commands.add_parser("youtube-reconcile-public", help="Verify an existing public upload without writing to YouTube")
+    reconcile_public.add_argument("run_id", type=UUID)
+    reconcile_public.add_argument("--studio-synthetic-video", metavar="YOUTUBE_VIDEO_ID",
+                                  help="Attest that Studio shows AI use enabled on this exact video")
     collect = commands.add_parser("analytics-collect", help="Read YouTube Analytics for one verified upload")
     collect.add_argument("video_id", type=UUID)
     report = commands.add_parser("analytics-report", help="Analyze locally collected YouTube Analytics")
@@ -65,6 +80,11 @@ def main() -> int:
     decision.add_argument("--note", required=True)
     for command in ("resume", "inspect"):
         commands.add_parser(command).add_argument("run_id", type=UUID)
+    test_resume = commands.add_parser("schedule-test-resume", help="Queue one saved daily test for the scheduler")
+    test_resume.add_argument("run_id", type=UUID)
+    test_resume.add_argument("--request-limit", type=int, required=True)
+    test_resume.add_argument("--replace-shot", nargs=2, action="append", default=[], metavar=("IMAGE", "PROMPT"))
+    test_resume.add_argument("--reference-shots", type=Path)
     video = commands.add_parser("video", help="Render a video from a completed research run")
     video.add_argument("research_id", type=UUID)
     add_render_options(video)
@@ -86,6 +106,17 @@ def main() -> int:
     video_runner = VideoRunner(engine, config)
     run_id = getattr(args, "run_id", None)
     try:
+        if args.command == "schedule-test-resume":
+            try:
+                repairs = {int(index): prompt for index, prompt in args.replace_shot}
+            except ValueError:
+                parser.error("--replace-shot requires a numbered image")
+            if repairs and args.reference_shots:
+                parser.error("Choose generated or reference shots for a correction.")
+            references = json.loads(args.reference_shots.read_text()) if args.reference_shots else None
+            Scheduler(engine, config).schedule_test_production_resume(run_id, args.request_limit, repairs, references)
+            print(json.dumps({"id": str(run_id), "status": "queued"}))
+            return 0
         if args.command in {"backup", "restore"}:
             action = backup if args.command == "backup" else restore
             try:
@@ -117,6 +148,86 @@ def main() -> int:
                     status = session.get(AutomationRunRow, str(parent)).status
                 print(json.dumps({"id": str(parent), "status": status}))
                 return 0 if status == "succeeded" else 2
+        if args.command in {"youtube-public-draft", "youtube-approve-public", "youtube-reconcile-public"}:
+            with Session(engine) as session:
+                video_id = autonomous_release.release_video_id(session, run_id)
+            if args.command == "youtube-public-draft":
+                with Session(engine) as session:
+                    run = session.get(AutomationRunRow, str(run_id))
+                    publication = session.get(YouTubePublicationRow, str(video_id))
+                    if not run or not publication or not run.safety or not run.safety.get("passed"):
+                        raise YouTubeProblem("public_short_unavailable", "No validated public draft exists for this run.")
+                    print(json.dumps(direct_package(publication) | {"safety": run.safety}, indent=2, ensure_ascii=False))
+                return 0
+            if args.command == "youtube-reconcile-public":
+                Scheduler(engine, config).reconcile(run_id, studio_synthetic_video=args.studio_synthetic_video)
+            else:
+                with Session(engine) as session:
+                    row = session.get(AutomationRunRow, str(run_id))
+                    one_off = row is not None and row.trigger == PUBLIC_TEST
+                if one_off:
+                    config = config.model_copy(update={"youtube_uploads_enabled": True, "youtube_nonprivate_enabled": True})
+                with google_client() as client:
+                    with Session(engine) as session:
+                        autonomous_release.require_release_grant(session, YouTubeOAuth(engine, config, client))
+                    autonomous_release.approve(engine, config, run_id, video_id, args.approval_sha256, utc_now())
+                    if one_off:
+                        try:
+                            autonomous_release.release(engine, config, client, run_id, video_id, utc_now,
+                                                       lambda stage: Scheduler(engine, config).progress(run_id, stage))
+                        except (autonomous_release.ReleaseWait, ResearchProblem, YouTubeProblem) as problem:
+                            with Session(engine) as session:
+                                row = session.get(AutomationRunRow, str(run_id))
+                                waiting = isinstance(problem, autonomous_release.ReleaseWait)
+                                row.status = "test_verification" if waiting else "failed"
+                                if waiting:
+                                    row.stage, row.retry_at = problem.stage, problem.until
+                                else:
+                                    row.error = {"code": problem.code, "message": str(problem)}
+                                session.commit()
+                            if waiting:
+                                print(json.dumps({"stage": problem.stage, "retry_at": problem.until.isoformat()}))
+                                return 2
+                            raise
+            with Session(engine) as session:
+                run = session.get(AutomationRunRow, str(run_id))
+                print(json.dumps({"status": run.status, "youtube_video_id": run.youtube_video_id,
+                                  "published_at": run.published_at.isoformat() if run.published_at else None}))
+                awaiting_verification = args.command == "youtube-reconcile-public" and run.published_at is None
+            return 2 if awaiting_verification else 0
+        if args.command == "youtube-publishing-check":
+            with google_client() as client, Session(engine) as session:
+                oauth = YouTubeOAuth(engine, config, client)
+                row = oauth.connection(session, EPOCHBYTE)
+                grant = oauth.open_grant(row)
+                result = {
+                    "channel_id": row.channel_id, "granted_scopes": sorted(grant.scopes),
+                    "refresh_token_saved": bool(grant.refresh_token),
+                    "direct_upload_scopes": set(SCOPES).issubset(grant.scopes),
+                    "analytics_scope": ANALYTICS_SCOPE in grant.scopes,
+                    "uploads_enabled": config.youtube_uploads_enabled,
+                    "nonprivate_enabled": config.youtube_nonprivate_enabled,
+                }
+                if args.refresh:
+                    try:
+                        # The preflight must leave existing credentials and analytics in place on failure.
+                        refreshed = oauth.token_request({
+                            "grant_type": "refresh_token", "refresh_token": grant.refresh_token,
+                        }, old_grant=grant)
+                        response = send(client, "GET", f"{YOUTUBE_API}/channels", params={
+                            "part": "id", "mine": "true", "maxResults": 2,
+                        }, headers={"Authorization": f"Bearer {refreshed.access_token}"})
+                        check_youtube(response)
+                        result["refresh_verified"] = True
+                        result["remote_channel_verified"] = [item.get("id") for item in response_json(response).get("items", [])] == [EPOCHBYTE]
+                        result["granted_scopes"] = sorted(refreshed.scopes)
+                        result["direct_upload_scopes"] = set(SCOPES).issubset(refreshed.scopes)
+                        result["analytics_scope"] = ANALYTICS_SCOPE in refreshed.scopes
+                    except YouTubeProblem as problem:
+                        result["remote_check_error"] = problem.code
+                print(json.dumps(result, indent=2))
+                remote_ok = not args.refresh or result.get("refresh_verified") and result.get("remote_channel_verified")
+                return 0 if result["direct_upload_scopes"] and remote_ok else 2
         if args.command == "analytics-collect":
             with google_client() as client:
                 result = YouTubeAnalytics(YouTubeOAuth(engine, config, client)).collect(args.video_id)

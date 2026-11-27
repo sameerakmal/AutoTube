@@ -5,7 +5,7 @@ import httpx
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 
-from app.agents.analytics import duration_band
+from app.agents.analytics import duration_band, observed_winner
 from app.agents.provider import ModelTask, ResearchProblem, utc_now
 from app.agents.research import duplicate, restricted
 from app.agents.routing import build_model, configured_providers
@@ -98,6 +98,8 @@ def recommendations(
             item.higher_group: item for item in matches if item.higher_group not in lower
         }
     explore, revisit = [], []
+    pacing = observed_winner(report, "narration_pacing")
+    pacing_evidence = [item for item in retention if item.dimension == "narration_pacing" and item.higher_group == pacing]
     for idea in ideas:
         family = idea.topic_family.casefold()
         earlier = family in families
@@ -120,6 +122,8 @@ def recommendations(
                 if preferred:
                     idea = idea.model_copy(update=preferred)
                     break
+        if pacing and settings.language.casefold() == "english":
+            idea = idea.model_copy(update={"pacing": f"Aim for {pacing} where compatible with narration and caption QA."})
         matched = [
             family_signal,
             winners["duration"].get(duration_band(idea.duration_seconds)),
@@ -127,6 +131,8 @@ def recommendations(
         ]
         matched.append(winners["hook_style"].get(hook_style(idea.hook)))
         observations = [item for item in matched if item is not None]
+        if pacing and settings.language.casefold() == "english":
+            observations.extend(pacing_evidence)
         evidence_ids = list(dict.fromkeys(
             sid for item in observations for ids in item.groups.values() for sid in ids
         ))

@@ -84,6 +84,7 @@ class VideoInput(BaseModel):
     music: MusicInput | None = None
     original_music: bool = False
     use_live_media: bool = False
+    autonomous: bool = False
     allow_pixabay: bool = False
     allow_edge: bool = False
     reviewed_audio: ReviewedAudio | None = None

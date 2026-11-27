@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from email.utils import format_datetime
 from hashlib import sha256
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.gemini import ENDPOINT, MODEL
 from app.agents.offline import OfflineResearch
-from app.agents.provider import ModelTask, ResearchProblem, validate_output
+from app.agents.provider import ModelTask, ResearchProblem, utc_now, validate_output
 from app.agents.research import rank_topics
 from app.core.config import AppConfig
 from app.database.session import create_database_engine
@@ -64,8 +65,9 @@ def test_research_rejects_fabricated_quotes_and_expands_evidence_search():
 
     state = execute(OneBadEvidenceResponse())
     assert state.status is RunStatus.SUCCEEDED
-    assert state.retries[WorkflowStage.COLLECT_EVIDENCE] == 1
-    assert "fewer than two verified excerpts" in state.research_notes[-1]
+    assert WorkflowStage.COLLECT_EVIDENCE not in state.retries
+    assert any("fewer than two verified excerpts" in note for note in state.research_notes)
+    assert any("Recovered" in note for note in state.research_notes)
     by_id = {source.source_id: source.text for source in state.sources}
     assert all(item.excerpt in by_id[item.source_id] for item in state.evidence)
 
@@ -79,7 +81,9 @@ def test_insufficient_sources_produce_a_terminal_failure():
 
     state = execute(NoEvidence(), retry_limit=100)
     assert state.status is RunStatus.FAILED
-    assert state.retries == {WorkflowStage.COLLECT_EVIDENCE: 3}
+    assert state.retries == {}
+    assert len(state.topic_attempts) == len(state.topic_candidates)
+    assert any("Switched to" in note for note in state.research_notes)
     assert state.errors[-1].code == "insufficient_evidence"
     assert not state.script_versions
 
@@ -149,7 +153,10 @@ def test_rank_discards_duplicates_restricted_topics_and_unknown_sources():
 
 @pytest.fixture
 def runner(migrated_database, database_url, tmp_path):
-    app_config = AppConfig(database_url=database_url, research_checkpoint_path=tmp_path / "research.db")
+    app_config = AppConfig(
+        _env_file=None, database_url=database_url, research_checkpoint_path=tmp_path / "research.db",
+        video_checkpoint_path=tmp_path / "video.db",
+    )
     engine = create_database_engine(database_url)
     try:
         yield ResearchRunner(engine, app_config)
@@ -248,6 +255,7 @@ def test_live_run_uses_durable_budget_and_resumes_through_mocked_http(runner, mo
         ET.SubElement(item, "title").text = entry["title"]
         ET.SubElement(item, "link").text = url
         ET.SubElement(item, "description").text = entry["text"]
+        ET.SubElement(item, "pubDate").text = format_datetime(utc_now())
     feed_calls = 0
     model_calls = []
     feed_url = "https://www.nasa.gov/feed/"
@@ -255,7 +263,8 @@ def test_live_run_uses_durable_budget_and_resumes_through_mocked_http(runner, mo
     def handler(request):
         nonlocal feed_calls
         if request.method == "GET":
-            assert str(request.url) == feed_url
+            if str(request.url) != feed_url:
+                return httpx.Response(404)
             feed_calls += 1
             return httpx.Response(200, content=ET.tostring(rss))
         assert str(request.url) == ENDPOINT
@@ -346,3 +355,145 @@ def test_existing_gemini_usage_is_preserved_when_groq_resumes(runner):
     }
     with pytest.raises(ResearchProblem, match="daily model request limit"):
         reserve_model_request(runner.engine, run_id, GROQ_MODEL)
+
+
+def test_recovery_reserves_one_of_five_candidates_for_evergreen():
+    fixture = OfflineResearch()
+    documents, _ = fixture.discover(ChannelSettings())
+    evidence_tasks = []
+
+    class RecoverySources:
+        def discover(self, settings):
+            return [doc.model_copy(update={"published_at": utc_now()}) for doc in documents], []
+
+        def alternatives(self, topic, sources):
+            return [], ["Official article returned HTTP 404."]
+
+        def evergreen(self, urls):
+            return documents, []
+
+    class Unverified(OfflineResearch):
+        def generate(self, task, payload, schema):
+            if task is ModelTask.TOPICS:
+                return schema.model_validate({"candidates": [
+                    {"title": title, "angle": title, "source_ids": [documents[0].source_id],
+                     "relevance": 80, "visual_potential": 80, "educational_value": 80}
+                    for title in ["Milky Way", "Ice Giants", "Solar Flares", "Planetary Rings", "Magnetic Fields"]
+                ]}), ApiUsage()
+            assert task is ModelTask.EVIDENCE
+            evidence_tasks.append(payload["topic"]["title"])
+            return schema.model_validate({"excerpts": []}), ApiUsage()
+
+    state = WorkflowState(run_id=uuid4(), channel_config=ChannelSettings(niche="Space education"))
+    graph = build_research_graph(Unverified(), RecoverySources()).compile()
+    result = WorkflowState.model_validate(graph.invoke({"data": state.model_dump(mode="json")})["data"])
+    assert result.status is RunStatus.FAILED
+    assert result.errors[-1].code == "insufficient_evidence"
+    assert result.topic_attempts == evidence_tasks
+    assert len(evidence_tasks) == 5 and evidence_tasks[-1] == "How Astronomers Find Exoplanets"
+    assert len(result.script_versions) == 0
+
+
+def test_evergreen_skips_topic_model_when_all_feeds_are_unavailable():
+    fixture = OfflineResearch()
+    documents, _ = fixture.discover(ChannelSettings())
+
+    class NoFeeds:
+        def discover(self, settings):
+            return [], ["Approved feed returned HTTP 404."]
+
+        def evergreen(self, urls):
+            return documents, []
+
+    class EvergreenModel(OfflineResearch):
+        def generate(self, task, payload, schema):
+            assert task is not ModelTask.TOPICS
+            return super().generate(task, payload, schema)
+
+    state = WorkflowState(run_id=uuid4(), channel_config=ChannelSettings(niche="Space education"))
+    graph = build_research_graph(EvergreenModel(), NoFeeds()).compile()
+    result = WorkflowState.model_validate(graph.invoke({"data": state.model_dump(mode="json")})["data"])
+    assert result.status is RunStatus.SUCCEEDED
+    assert any("No recent entries" in note for note in result.research_notes)
+    assert any("Evergreen fallback" in note for note in result.research_notes)
+
+
+def test_requeued_run_keeps_prior_checkpoints_and_daily_identity(runner):
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    from app.models.database import WorkflowRunRow
+
+    class NoEvidence(OfflineResearch):
+        def generate(self, task, payload, schema):
+            if task is ModelTask.EVIDENCE:
+                return schema.model_validate({"excerpts": []}), ApiUsage()
+            response, usage = super().generate(task, payload, schema)
+            if task is ModelTask.TOPICS:
+                response.candidates = response.candidates[:1]
+            return response, usage
+
+    run_id = runner.create(ResearchMode.OFFLINE)
+    with SqliteSaver.from_conn_string(str(runner.checkpoint_path)) as saver:
+        failed = runner.execute(runner.load(run_id), saver, NoEvidence(), OfflineResearch())
+        previous = saver.get({"configurable": {"thread_id": str(run_id)}})
+    assert failed.status is RunStatus.FAILED
+    with Session(runner.engine) as session:
+        row = session.get(WorkflowRunRow, str(run_id))
+        row.status, row.stage = RunStatus.QUEUED, WorkflowStage.LOAD_CONTEXT
+        session.commit()
+    complete = runner.resume(run_id)
+    assert complete.run_id == run_id
+    assert complete.topic_attempts[:1] == failed.topic_attempts
+    assert len(complete.topic_attempts) == 2
+    assert complete.selected_topic.title != failed.selected_topic.title
+    with SqliteSaver.from_conn_string(str(runner.checkpoint_path)) as saver:
+        assert any(item.checkpoint["id"] == previous["id"] for item in saver.list(
+            {"configurable": {"thread_id": str(run_id)}},
+        ))
+
+
+def test_live_recovery_selects_only_real_numbered_passages_after_invalid_model_output():
+    fixture = OfflineResearch()
+    documents, _ = fixture.discover(ChannelSettings())
+    real_id = documents[0].source_id
+    alternate = documents[1].model_copy(update={"text": (
+        "The Moon reflects sunlight as it travels around Earth. "
+        "The visible portion of its illuminated side changes over the lunar orbit. "
+        "This restricted passage mentions a forbidden subject."
+    )})
+    tasks = []
+
+    class Sources:
+        def discover(self, settings):
+            return [documents[0]], []
+
+        def alternatives(self, topic, sources):
+            return [alternate], []
+
+    class Model(OfflineResearch):
+        def generate(self, task, payload, schema):
+            tasks.append(task)
+            if task is ModelTask.TOPICS:
+                return schema.model_validate({"candidates": [{
+                    "title": "Why we see lunar phases", "angle": "Reflected sunlight and the Moon's orbit",
+                    "source_ids": [real_id], "relevance": 95, "educational_value": 95, "visual_potential": 90,
+                }]}), ApiUsage()
+            if task is ModelTask.EVIDENCE:
+                raise ResearchProblem("invalid_model_output", "An invalid evidence response")
+            if task is ModelTask.SELECT_PASSAGES:
+                assert not any("forbidden subject" in item["text"] for item in payload["passages"])
+                allowed = [item["id"] for item in payload["passages"] if item["source"] == alternate.title]
+                return schema(passage_ids=[0, 999, allowed[0], allowed[0], allowed[1]]), ApiUsage()
+            return super().generate(task, payload, schema)
+
+    state = WorkflowState(
+        run_id=uuid4(), research_mode=ResearchMode.LIVE,
+        channel_config=ChannelSettings(niche="Space education", restricted_topics=["forbidden subject"]),
+    )
+    result = WorkflowState.model_validate(
+        build_research_graph(Model(), Sources()).compile().invoke({"data": state.model_dump(mode="json")})["data"]
+    )
+    assert tasks[:3] == [ModelTask.TOPICS, ModelTask.EVIDENCE, ModelTask.SELECT_PASSAGES]
+    assert len(result.evidence) == 2
+    assert all(item.source_id == alternate.source_id and item.excerpt in alternate.text for item in result.evidence)
+    assert any("invalid evidence output" in note for note in result.research_notes)
+    assert any("Recovered 2 verified excerpts" in note for note in result.research_notes)

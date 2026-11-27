@@ -1,6 +1,7 @@
 import shutil
 from datetime import UTC
 from functools import partial
+from hashlib import file_digest
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -19,7 +20,8 @@ from app.graph.video_state import VideoState
 from app.models.database import VideoProductionRow
 from app.schemas.research import ResearchMode
 from app.schemas.settings import ChannelSettings
-from app.schemas.video import MusicInput, ReviewedAudio, VideoInput
+from app.schemas.video import MediaCredit, MusicInput, ReviewedAudio, VideoInput
+from app.services.publishing_controls import active_test_production
 from app.services.research_runs import (
     ResearchRunner, TERMINAL, checkpoint_data, model_usage, record_model_tokens, reserve_model_request, workspace_lock,
 )
@@ -65,7 +67,7 @@ class VideoRunner:
     def create(
         self, research_id: UUID, *, voice: str | None = None, speed: float | None = None,
         music_manifest: Path | None = None, original_music: bool = False,
-        allow_pixabay: bool = False, allow_edge: bool = False, use_live_media: bool = False,
+        allow_pixabay: bool = False, allow_edge: bool = False, use_live_media: bool = False, autonomous: bool = False,
         run_id: UUID | None = None,
     ) -> UUID:
         research = ResearchRunner(self.engine, self.config).load(research_id)
@@ -94,7 +96,7 @@ class VideoRunner:
             script=script, settings=settings, sources=research.sources, strategy=research.strategy,
             music=self.music_from_manifest(music_manifest) if music_manifest else None,
             original_music=original_music, allow_pixabay=allow_pixabay, allow_edge=allow_edge,
-            use_live_media=use_live_media,
+            use_live_media=use_live_media, autonomous=autonomous,
         )
         return self.queue(inputs, run_id=run_id)
 
@@ -148,6 +150,13 @@ class VideoRunner:
                 state.stage = WorkflowStage(row.stage)
                 if row.last_error:
                     state.errors.append(WorkflowError.model_validate(row.last_error))
+            if (
+                row.status == RunStatus.QUEUED and state.status == RunStatus.FAILED
+                and state.stage is WorkflowStage.SELECT_MEDIA and state.errors and state.errors[-1].code == "cloudflare_quota"
+            ):
+                state.status = RunStatus.QUEUED
+                state.finished_at = None
+                state.errors = []
             if require_artifact and state.status is RunStatus.SUCCEEDED and (
                 state.video_path is None or not state.video_path.is_file()
             ):
@@ -169,10 +178,45 @@ class VideoRunner:
     def resume(self, run_id: UUID) -> VideoState:
         with media_lock(self.config), workspace_lock(self.checkpoint), tracing_context(enabled=False):
             state = self.load(run_id)
+            with Session(self.engine) as session:
+                authorization = active_test_production(session, str(run_id), utc_now())
+                repairs = (authorization or {}).get("repairs", {})
+                references = (authorization or {}).get("reference_shots", {})
+                repair = bool((repairs or references) and self.row(session, run_id).status == RunStatus.QUEUED)
+            folder = self.config.video_output_dir.resolve() / str(run_id)
+            if repair:
+                if (
+                    state.status is not RunStatus.SUCCEEDED or state.video_path is None
+                    or any(not 1 <= int(index) <= len(state.media) for index in repairs or references)
+                    or not all((state.narration, state.captions_ass, state.captions_srt))
+                ):
+                    raise VideoProblem("illustration_repair_failed", "The reviewed media and narration checkpoint is unavailable.")
+                archive = folder / f"autotube.rejected-{authorization['attempt'] - 1}.mp4"
+                if not archive.exists():
+                    archive.hardlink_to(state.video_path)
+                state.media = [asset for index, asset in enumerate(state.media, 1) if str(index) not in repairs]
+                for key, reference in references.items():
+                    index = int(key) - 1
+                    path = folder / f"reference-{index + 1}.png"
+                    with path.open("rb") as image:
+                        digest = file_digest(image, "sha256").hexdigest()
+                    if digest != reference["sha256"]:
+                        raise VideoProblem("illustration_repair_failed", "The approved reference image changed.")
+                    credit = MediaCredit(
+                        provider="esawebb", asset_id=digest, title=reference["title"], creator=reference["creator"],
+                        source_url=reference["source_url"], license_name="CC BY 4.0",
+                        license_url="https://creativecommons.org/licenses/by/4.0/",
+                        modifications="Scaled and framed with on-screen attribution.",
+                    )
+                    state.media[index] = state.media[index].model_copy(update={
+                        "path": path, "credit": credit, "query": reference["context"],
+                    })
+                state.status, state.stage = RunStatus.QUEUED, WorkflowStage.SELECT_MEDIA
+                state.video_path = state.quality = state.finished_at = None
+                state.errors = []
             if state.status in TERMINAL:
                 self.record(state)
                 return state
-            folder = self.config.video_output_dir.resolve() / str(run_id)
             folder.mkdir(parents=True, exist_ok=True)
             config = {"configurable": {"thread_id": str(run_id)}, "recursion_limit": 40}
             with (
@@ -183,6 +227,8 @@ class VideoRunner:
                 pipeline = VideoPipeline(self.config, folder, client, reserve)
                 pipeline.record_llm_usage = partial(record_model_tokens, self.engine, run_id)
                 pipeline.reserve_llm = reserve
+                pipeline.allow_additional_image_run = bool(authorization)
+                pipeline.replacement_prompts = repairs
                 graph = build_video_graph(pipeline).compile(checkpointer=saver)
                 existing = checkpoint_data(saver, str(run_id))
                 if existing is None and state.inputs.reviewed_audio:
@@ -200,7 +246,9 @@ class VideoRunner:
                     shutil.copyfile(ASSETS / "Outfit.ttf", folder / "fonts" / "Outfit.ttf")
                     state.narration = reviewed.narration.model_copy(update={"path": originals[0][1]})
                     state.captions_srt, state.captions_ass = originals[1][1], originals[2][1]
-                initial = None if existing is not None else {"data": state.model_dump(mode="json")}
+                initial = None
+                if repair or existing is None or (state.status is RunStatus.QUEUED and existing["status"] == RunStatus.FAILED):
+                    initial = {"data": state.model_dump(mode="json")}
                 try:
                     for payload in graph.stream(initial, config, stream_mode="values", durability="sync"):
                         state = VideoState.model_validate(payload["data"])

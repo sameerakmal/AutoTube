@@ -15,10 +15,12 @@ from sqlalchemy.orm import Session
 from app.agents.provider import utc_now
 from app.core.config import AppConfig
 from app.models.database import (
-    AnalyticsCooldownRow, AnalyticsSnapshotRow, StrategyRunRow, YouTubeConnectionRow, YouTubeOAuthStateRow,
+    AnalyticsCooldownRow, AnalyticsSnapshotRow, AutomationEventRow, AutomationRunRow, AutomationSettingsRow,
+    StrategyRunRow, YouTubeConnectionRow, YouTubeOAuthStateRow,
     YouTubePublicationRow, YouTubeUploadEventRow, YouTubeUploadRow,
 )
 from app.schemas.youtube import PublicationStatus
+from app.services.publishing_controls import AUTONOMOUS, EPOCHBYTE, audit
 from app.tools.youtube import (
     ANALYTICS_SCOPE, CHANNEL_ID, OAUTH_AUTHORIZE, OAUTH_REVOKE, OAUTH_TOKEN, PLAYLIST_ID, SCOPES, YOUTUBE_API,
     YouTubeProblem, check_youtube, response_json, send,
@@ -93,19 +95,21 @@ class YouTubeOAuth:
         state, browser, verifier = token_urlsafe(32), token_urlsafe(32), token_urlsafe(48)
         hashed_state = digest(state)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        purposes = ["analytics"] if analytics else []
+        scopes = SCOPES + ((ANALYTICS_SCOPE,) if analytics else ())
         now = utc_now()
         with Session(self.engine) as session:
             session.execute(delete(YouTubeOAuthStateRow).where(YouTubeOAuthStateRow.expires_at <= now))
             session.add(YouTubeOAuthStateRow(
                 digest=hashed_state, browser_digest=digest(browser),
-                encrypted_verifier=vault.seal(f"oauth:{hashed_state}", f"{verifier}:analytics" if analytics else verifier),
+                encrypted_verifier=vault.seal(f"oauth:{hashed_state}", ":".join([verifier, *purposes])),
                 expires_at=now + STATE_LIFETIME,
             ))
             session.commit()
         params = {
             "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-            "scope": " ".join((*SCOPES, ANALYTICS_SCOPE) if analytics else SCOPES), "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
-            "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true" if analytics else "false",
+            "scope": " ".join(scopes), "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
+            "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true" if purposes else "false",
         }
         return f"{OAUTH_AUTHORIZE}?{urlencode(params)}", browser
 
@@ -190,13 +194,14 @@ class YouTubeOAuth:
     def connect(
         self, *, state: str | None, browser: str | None, code: str | None, error: str | None,
     ) -> str:
-        verifier, _, purpose = self.consume(state, browser).partition(":")
+        verifier, *purposes = self.consume(state, browser).split(":")
+        scopes = SCOPES + ((ANALYTICS_SCOPE,) if "analytics" in purposes else ())
         if error or not code or len(code) > 4096:
             raise YouTubeProblem("oauth_denied", "Google authorization was cancelled or rejected.", 400)
         _, _, redirect = oauth_config(self.config)
         grant = self.token_request({
             "grant_type": "authorization_code", "code": code, "redirect_uri": redirect, "code_verifier": verifier,
-        }, expected_scopes=(*SCOPES, ANALYTICS_SCOPE) if purpose == "analytics" else SCOPES)
+        }, expected_scopes=scopes)
         response = send(self.client, "GET", f"{YOUTUBE_API}/channels", params={
             "part": "contentDetails", "mine": "true", "maxResults": 2,
         }, headers={"Authorization": f"Bearer {grant.access_token}"})
@@ -244,7 +249,7 @@ class YouTubeOAuth:
                 }, old_grant=grant)
             except YouTubeProblem as problem:
                 if problem.code == "oauth_invalid_grant":
-                    self.forget_analytics(session, row.channel_id)
+                    self.forget_remote_data(session, row.channel_id)
                     row.encrypted_tokens = None
                     session.commit()
                     raise YouTubeProblem("youtube_reconnect", str(problem), 409, temporary=True) from None
@@ -258,7 +263,15 @@ class YouTubeOAuth:
     def status(self) -> dict:
         with Session(self.engine) as session:
             row = session.get(YouTubeConnectionRow, 1)
+            scopes = ()
+            if row and row.encrypted_tokens:
+                try:
+                    scopes = self.open_grant(row).scopes
+                except YouTubeProblem:
+                    pass
             return {
+                "direct_upload_scopes": set(SCOPES).issubset(scopes),
+                "analytics_scope": ANALYTICS_SCOPE in scopes,
                 "connected": bool(row and row.encrypted_tokens),
                 "channel_id": row.channel_id if row else None,
                 "reauthorization_required": bool(row and not row.encrypted_tokens),
@@ -302,10 +315,29 @@ class YouTubeOAuth:
     @staticmethod
     def forget_remote_data(session: Session, channel_id: str) -> None:
         YouTubeOAuth.forget_analytics(session, channel_id)
+        completed = set()
+        if channel_id == EPOCHBYTE:
+            settings = session.get(AutomationSettingsRow, 1)
+            if settings and settings.authorized_at:
+                settings.authorized_at = None
+                settings.public_enabled = False
+                if settings.mode == AUTONOMOUS:
+                    settings.enabled = False
+                audit(session, "autonomous_authorization_revoked")
+            for run in session.scalars(select(AutomationRunRow).where(AutomationRunRow.youtube_video_id.is_not(None))):
+                if run.published_at:
+                    completed.add(run.youtube_video_id)
+                run.youtube_video_id = None
+            for entry in session.scalars(select(AutomationEventRow).where(
+                AutomationEventRow.action.in_(("public_verified", "public_update_started", "synthetic_disclosure_checked_in_studio")),
+            )):
+                entry.details = {key: value for key, value in entry.details.items() if key != "youtube_video_id"}
         uploads = list(session.scalars(select(YouTubeUploadRow).where(YouTubeUploadRow.channel_id == channel_id)))
         for upload in uploads:
             publication = session.get(YouTubePublicationRow, upload.video_id)
-            if publication and (upload.encrypted_session or upload.final_chunk_possible):
+            if upload.youtube_video_id in completed:
+                upload.final_chunk_possible = False
+            elif publication and (upload.encrypted_session or upload.final_chunk_possible):
                 publication.status = (
                     PublicationStatus.NEEDS_RECONCILIATION if upload.final_chunk_possible else PublicationStatus.PAUSED
                 )

@@ -189,16 +189,25 @@ class AutomationSettingsRow(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     enabled: Mapped[bool] = mapped_column(server_default=false())
-    local_time: Mapped[str] = mapped_column(String(5), server_default="09:00")
+    local_time: Mapped[str] = mapped_column(String(5), server_default="17:00")
     timezone: Mapped[str] = mapped_column(String(64), server_default="Asia/Kolkata")
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    mode: Mapped[str] = mapped_column(String(24), server_default="manual")
+    publish_time: Mapped[str | None] = mapped_column(String(5))
+    public_enabled: Mapped[bool] = mapped_column(server_default=false())
+    emergency_stop: Mapped[bool] = mapped_column(server_default=false())
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended: Mapped[bool] = mapped_column(server_default=false())
 
 
 class AutomationRunRow(Base):
     __tablename__ = "automation_runs"
+    __table_args__ = (UniqueConstraint("day", "generation_test", name="uq_automation_runs_day_generation_test"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)  # Also the research run ID.
-    day: Mapped[date] = mapped_column(unique=True)
+    day: Mapped[date]
+    generation_test: Mapped[bool] = mapped_column(server_default=false())
     timezone: Mapped[str] = mapped_column(String(64))
     trigger: Mapped[str] = mapped_column(String(16))
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -211,3 +220,21 @@ class AutomationRunRow(Base):
     stage: Mapped[str] = mapped_column(String(32))
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     resources: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+
+    mode: Mapped[str] = mapped_column(String(24), server_default="semi_autonomous")
+    dashboard_public: Mapped[bool] = mapped_column(server_default=false())
+    correction: Mapped[int] = mapped_column(server_default="0")
+    safety: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    release_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    youtube_video_id: Mapped[str | None] = mapped_column(String(11))
+
+
+class AutomationEventRow(Base):
+    __tablename__ = "automation_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("automation_runs.id"))
+    action: Mapped[str] = mapped_column(String(40))
+    details: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

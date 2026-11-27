@@ -1,4 +1,7 @@
+import re
 from collections.abc import Callable
+from datetime import timedelta
+from itertools import zip_longest
 from time import monotonic
 from typing import TypedDict
 
@@ -8,11 +11,15 @@ from app.agents.provider import ModelTask, Output, ResearchProblem, StructuredMo
 from app.agents.research import MIN_EVIDENCE, duplicate, evaluate_script, normalized, rank_topics, restricted
 from app.graph.state import ApiUsage, RunStatus, WorkflowError, WorkflowStage, WorkflowState
 from app.schemas.research import (
-    Evidence, EvidenceProposals, RevisionTarget, ScriptDraft, ScriptReview, ScriptVersion, TopicProposals,
+    Evidence, EvidenceProposal, EvidenceProposals, EvidenceSelection, ResearchMode, RevisionTarget, ScriptDraft,
+    ScriptReview, ScriptVersion, SourceDocument, TopicProposal, TopicProposals,
 )
-from app.tools.research_sources import ResearchSources
+from app.tools.research_sources import EVERGREEN_TOPICS, ResearchSources
 
 MAX_REVISIONS = 3
+MAX_CANDIDATES = 5
+MAX_DISCOVERY_DOCUMENTS = 16
+RECENT_SOURCE_AGE = timedelta(days=30)
 MAX_EXECUTION_SECONDS = 600
 
 
@@ -32,6 +39,33 @@ def reserve_revision(state: WorkflowState, stage: WorkflowStage) -> bool:
         return False
     state.retries[stage] = state.retries.get(stage, 0) + 1
     return True
+
+
+def source_passages(documents: list[SourceDocument], restrictions: list[str]) -> list[EvidenceProposal]:
+    by_source = []
+    for document in documents:
+        passages = [
+            EvidenceProposal(source_id=document.source_id, excerpt=sentence)
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9“])", document.text)
+            if 4 <= len(sentence.split()) and len(sentence) <= 400 and not restricted(sentence, restrictions)
+        ]
+        by_source.append(passages)
+    selected: list[EvidenceProposal] = []
+    seen: set[str] = set()
+    remaining = 4200
+    for row in zip_longest(*by_source):
+        for passage in row:
+            if passage is None:
+                continue
+            key = normalized(passage.excerpt)
+            if key in seen or len(passage.excerpt) > remaining:
+                continue
+            selected.append(passage)
+            seen.add(key)
+            remaining -= len(passage.excerpt)
+            if len(selected) == 24:
+                return selected
+    return selected
 
 
 def research_nodes(
@@ -89,73 +123,186 @@ def research_nodes(
         if state.channel_config.niche is None:
             raise ResearchProblem("missing_niche", "Configure a niche before starting research")
         documents, notes = sources.discover(state.channel_config)
-        if not documents:
-            raise ResearchProblem("sources_unavailable", "No approved source documents were available")
         state.sources = documents
         state.research_notes.extend(notes)
 
-    def select(state: WorkflowState) -> None:
-        result = ask(
-            state, ModelTask.TOPICS, TopicProposals,
-            niche=state.channel_config.niche,
-            audience=state.channel_config.target_audience,
-            restrictions=state.channel_config.restricted_topics,
-            recent_titles=state.recent_topics,
-            **({"approved_editorial_direction": state.strategy.model_dump(
-                include={"topic", "topic_family"}, mode="json",
-            )} if state.strategy else {}),
-            **({"requested_topic": state.manual_topic} if state.manual_topic else {}),
-            sources=[source.model_dump(mode="json") for source in state.sources],
-        )
-        state.topic_candidates = rank_topics(
-            [candidate for candidate in result.candidates
-             if normalized(candidate.title) not in historical_titles
-             and (not state.manual_topic or normalized(candidate.title) == normalized(state.manual_topic))],
-            state.sources, state.recent_topics, state.channel_config.restricted_topics,
-        )
-        if not state.topic_candidates:
+    def switch_topic(state: WorkflowState) -> None:
+        if len(state.topic_attempts) >= MAX_CANDIDATES:
+            raise ResearchProblem("insufficient_evidence", "Verified evidence recovery exhausted the five-topic limit")
+        history = [*state.recent_topics, *historical_titles, *state.topic_attempts]
+        topic = next((candidate for candidate in state.topic_candidates
+                      if not duplicate(candidate.title, history)), None)
+        load_evergreen = getattr(sources, "evergreen", None)
+        if topic is None and load_evergreen and not state.manual_topic and not state.evergreen_checked:
+            state.evergreen_checked = True
+            state.research_notes.append("Checking official educational pages for an evergreen topic.")
+            for title, angle, urls in EVERGREEN_TOPICS:
+                if duplicate(title, history) or restricted(f"{title} {angle}", state.channel_config.restricted_topics):
+                    continue
+                documents, notes = load_evergreen(urls)
+                state.research_notes.extend(notes)
+                if not documents:
+                    continue
+                candidates = rank_topics(
+                    [TopicProposal(title=title, angle=angle, source_ids=[source.source_id for source in documents],
+                                   relevance=80, visual_potential=80, educational_value=90)],
+                    documents, history, state.channel_config.restricted_topics,
+                )
+                if candidates:
+                    topic = candidates[0]
+                    known = {document.source_id for document in state.sources}
+                    state.sources.extend(document for document in documents if document.source_id not in known)
+                    state.topic_candidates.append(topic)
+                    state.research_notes.append(f"Evergreen fallback found official educational material for “{title}”.")
+                    break
+        if topic is None:
+            if state.topic_attempts:
+                raise ResearchProblem("insufficient_evidence", "Verified evidence recovery exhausted the eligible topics")
             raise ResearchProblem("no_eligible_topic", "No eligible, source-backed topic remained after filtering")
-        state.selected_topic = state.topic_candidates[0]
+
+        action = "Switched to" if state.topic_attempts else "Selected"
+        state.selected_topic = topic
+        state.topic_attempts.append(topic.title)
+        state.research_notes.append(f"{action} “{topic.title}” (candidate {len(state.topic_attempts)} of {MAX_CANDIDATES}).")
+        state.evidence = []
+        state.alternative_source_ids = []
+        state.evidence_strategy = "primary"
+        state.topic_script_start = len(state.script_versions)
+
+    def select(state: WorkflowState) -> None:
+        recent = state.sources
+        if getattr(sources, "evergreen", None) and not state.manual_topic:
+            now = utc_now()
+            recent = [source for source in state.sources if source.published_at is not None
+                      and timedelta(0) <= now - source.published_at <= RECENT_SOURCE_AGE]
+            if not recent:
+                state.research_notes.append("No recent entries were available from approved news feeds.")
+        if recent:
+            offered = recent[:MAX_DISCOVERY_DOCUMENTS]
+            result = ask(
+                state, ModelTask.TOPICS, TopicProposals,
+                niche=state.channel_config.niche,
+                audience=state.channel_config.target_audience,
+                restrictions=state.channel_config.restricted_topics,
+                recent_titles=[*state.recent_topics, *state.topic_attempts],
+                **({"approved_editorial_direction": state.strategy.model_dump(
+                    include={"topic", "topic_family"}, mode="json",
+                )} if state.strategy else {}),
+                **({"requested_topic": state.manual_topic} if state.manual_topic else {}),
+                sources=[source.model_dump(mode="json") | {"text": source.text[:420]} for source in offered],
+            )
+            state.topic_candidates = rank_topics(
+                [candidate for candidate in result.candidates
+                 if normalized(candidate.title) not in historical_titles
+                 and (not state.manual_topic or normalized(candidate.title) == normalized(state.manual_topic))],
+                offered, [*state.recent_topics, *state.topic_attempts], state.channel_config.restricted_topics,
+            )
+            if getattr(sources, "evergreen", None) and not state.manual_topic:
+                news_slots = max(0, MAX_CANDIDATES - len(state.topic_attempts) - 1)
+                state.topic_candidates = state.topic_candidates[:news_slots]
+        switch_topic(state)
         if state.manual_topic:
             state.selected_topic = state.selected_topic.model_copy(update={"title": state.manual_topic})
+
+    def reject_topic(state: WorkflowState) -> None:
+        title = state.selected_topic.title
+        state.research_notes.append(f"Rejected “{title}” because it had fewer than two verified excerpts.")
+        if state.manual_topic:
+            raise ResearchProblem("insufficient_evidence", "The requested topic lacked verified evidence")
+        switch_topic(state)
 
     def collect(state: WorkflowState) -> None:
         topic = state.selected_topic
         assert topic is not None
-        expanded = state.retries.get(WorkflowStage.COLLECT_EVIDENCE, 0) > 0
-        available = {
-            source.source_id: source for source in state.sources
-            if expanded or source.source_id in topic.source_ids
-        }
-        previous = state.script_versions[-1].evaluation if state.script_versions else None
-        proposals = ask(
-            state, ModelTask.EVIDENCE, EvidenceProposals,
-            topic=topic.model_dump(mode="json"),
-            retry=expanded,
-            feedback=previous.issues if previous else state.research_notes[-2:],
-            sources=[source.model_dump(mode="json") for source in available.values()],
-        )
-        verified: list[Evidence] = []
-        used: set[str] = set()
-        for entry in proposals.excerpts:
+        # Checkpoints from older runs did not include a candidate attempt history.
+        if not state.topic_attempts:
+            state.topic_attempts.append(topic.title)
+        previous = state.script_versions[-1].evaluation if len(state.script_versions) > state.topic_script_start else None
+        if state.evidence_strategy == "expand":
+            expand = getattr(sources, "alternatives", None)
+            if expand:
+                documents, notes = expand(topic, state.sources)
+                state.research_notes.extend(notes)
+            else:
+                documents = [source for source in state.sources if source.source_id not in topic.source_ids]
+            state.alternative_source_ids = list(dict.fromkeys(
+                source.source_id for source in documents if source.source_id not in topic.source_ids
+            ))[:5]
+            known = {document.source_id for document in state.sources}
+            state.sources.extend(document for document in documents if document.source_id not in known)
+            if not state.alternative_source_ids and not previous:
+                state.research_notes.append(f"No new approved material was found for “{topic.title}”.")
+                reject_topic(state)
+                return
+            state.evidence_strategy = "alternative"
+            state.research_notes.append(
+                f"Evidence recovery found {len(state.alternative_source_ids)} additional source documents for “{topic.title}”."
+            )
+            return
+
+        expanded = state.evidence_strategy == "alternative"
+        ids = state.alternative_source_ids + topic.source_ids if expanded else topic.source_ids
+        by_id = {source.source_id: source for source in state.sources}
+        available = {source_id: by_id[source_id] for source_id in ids if source_id in by_id}
+        offered = list(available.values())
+        try:
+            if state.research_mode is ResearchMode.LIVE and (expanded or state.evergreen_checked):
+                passages = source_passages(offered, state.channel_config.restricted_topics)
+                if passages:
+                    selection = ask(
+                        state, ModelTask.SELECT_PASSAGES, EvidenceSelection,
+                        topic=topic.model_dump(mode="json"),
+                        feedback=previous.issues if previous else [],
+                        restrictions=state.channel_config.restricted_topics,
+                        passages=[{
+                            "id": index, "source": available[entry.source_id].title, "text": entry.excerpt,
+                        } for index, entry in enumerate(passages, 1)],
+                    )
+                    entries = [passages[index - 1] for index in selection.passage_ids if 1 <= index <= len(passages)]
+                else:
+                    entries = []
+            else:
+                proposals = ask(
+                    state, ModelTask.EVIDENCE, EvidenceProposals,
+                    topic=topic.model_dump(mode="json"),
+                    retry=expanded,
+                    feedback=previous.issues if previous else [],
+                    sources=[document.model_dump(mode="json") for document in offered],
+                )
+                entries = proposals.excerpts
+        except ResearchProblem as problem:
+            if problem.pause or problem.code != "invalid_model_output":
+                raise
+            state.research_notes.append(f"The model returned invalid evidence output for “{topic.title}”.")
+            entries = []
+        verified = list(state.evidence)
+        used = {normalized(entry.excerpt) for entry in verified}
+        for entry in entries:
+            if len(verified) >= 8:
+                break
             source = available.get(entry.source_id)
+            excerpt = normalized(entry.excerpt)
             if (
                 source and len(entry.excerpt.split()) >= 4 and entry.excerpt in source.text
-                and not any(entry.excerpt in text or text in entry.excerpt for text in used)
+                and not any(excerpt in text or text in excerpt for text in used)
                 and not restricted(entry.excerpt, state.channel_config.restricted_topics)
             ):
-                used.add(entry.excerpt)
+                used.add(excerpt)
                 verified.append(Evidence(**entry.model_dump(), evidence_id=f"E{len(verified) + 1}"))
         state.evidence = verified
-        if len(verified) < MIN_EVIDENCE:
-            state.research_notes.append("Evidence collection yielded fewer than two verified excerpts.")
-            if not reserve_revision(state, WorkflowStage.COLLECT_EVIDENCE):
-                raise ResearchProblem("insufficient_evidence", "Could not gather enough verified evidence")
+        if len(verified) >= MIN_EVIDENCE:
+            if expanded:
+                state.research_notes.append(f"Recovered {len(verified)} verified excerpts for “{topic.title}”.")
+        elif expanded:
+            reject_topic(state)
+        else:
+            state.evidence_strategy = "expand"
+            state.research_notes.append(f"“{topic.title}” yielded fewer than two verified excerpts. Checking related official pages.")
 
     def draft(state: WorkflowState) -> None:
         assert state.selected_topic is not None
         settings = state.channel_config
-        previous = state.script_versions[-1] if state.script_versions else None
+        previous = state.script_versions[-1] if len(state.script_versions) > state.topic_script_start else None
         evaluation = previous.evaluation if previous else None
         script = ask(
             state, ModelTask.SCRIPT, ScriptDraft,
@@ -196,6 +343,11 @@ def research_nodes(
             )
             if not reserve_revision(state, stage):
                 raise ResearchProblem("revision_limit", "The script failed quality checks within the revision limit")
+            if stage is WorkflowStage.COLLECT_EVIDENCE:
+                state.evidence = []
+                if state.evidence_strategy == "primary":
+                    state.evidence_strategy = "expand"
+
 
     return {
         WorkflowStage.RESEARCH_TOPICS: node(WorkflowStage.RESEARCH_TOPICS, discover),
@@ -244,5 +396,11 @@ def build_research_graph(
     }
     for stage, destinations in transitions.items():
         builder.add_conditional_edges(stage.value, route, [target.value for target in destinations] + [END])
-    builder.add_edge(START, WorkflowStage.RESEARCH_TOPICS.value)
+    builder.add_conditional_edges(
+        START,
+        lambda snapshot: (WorkflowStage.COLLECT_EVIDENCE.value
+                          if snapshot["data"]["stage"] == WorkflowStage.COLLECT_EVIDENCE.value
+                          else WorkflowStage.RESEARCH_TOPICS.value),
+        [WorkflowStage.RESEARCH_TOPICS.value, WorkflowStage.COLLECT_EVIDENCE.value],
+    )
     return builder

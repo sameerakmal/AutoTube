@@ -169,3 +169,42 @@ Implemented and verified on November 26, 2026. Phase 5 adds read-only YouTube An
 - The controlled comparison uses one topic and a synthetic provider corpus. It establishes observed routing and recovery behavior for those cases. It cannot estimate general live model accuracy or semantic visual quality.
 
 [Evaluation and failure matrix](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Deployment and recovery](docs/deployment.md) · [Portfolio materials](docs/portfolio.md)
+
+## Phase 9 — Fully autonomous YouTube Shorts publishing
+
+Implemented on November 26, 2026. **Live activation is pending.** Manual and semi-autonomous modes retain human review. The fully autonomous path checks its channel-specific authorization, runs the existing checkpointed production workflow, audits its publishing safety gate, uploads privately, verifies processing and disclosures, and confirms the public visibility change for the same video ID. The default schedule is 17:00 Asia/Kolkata, with one local-day generation slot and one public slot. The dashboard exposes the controls, work stages, safety findings, audit log and receipt reconciliation. Repeated terminal failures suspend automation.
+
+- **Database.** Migration `0009_autonomous_publishing` is applied to the default database and the separate historical EpochByte database after SQLite backups at `output/backups/pre-phase9-2026-11-26` and `output/backups/pre-phase9-epochbyte-2026-11-26`. The default workspace retains 3 research and 3 production runs. The EpochByte workspace retains 1 research and 5 production runs and the private Mars receipt. Existing LangGraph checkpoint files and assets remain in place.
+- **YouTube.** The existing EpochByte refresh token succeeded and Google returned exactly `UCYLdAOSTXvjj22zrpT6sWxA` on channel readback. The grant is limited to upload and read-only Data API scopes. Reauthorization needs `youtube.force-ssl` for visibility updates and `yt-analytics.readonly` for feedback. Confirm the OAuth app's production status and applicable YouTube project eligibility before setting `AUTOTUBE_YOUTUBE_AUTONOMOUS_PROJECT_CONFIRMED`.
+- **Validation.** Mocked release tests covered success, stopping on gate or processing failures, missing upload receipts, public update reconciliation, scheduling, recovery, quotas and emergency stop. An isolated local Kokoro and FFmpeg demo passed real media QA. Headless Chrome covered the production dashboard. Python and npm dependency audits found zero known vulnerabilities in the locked sets. The generated LaunchAgent plist passed syntax validation.
+- **Operator state.** Both databases are in Manual mode with automation and public publishing off. Both environment-level upload switches are off. No video was uploaded, published or changed during Phase 9. The LaunchAgent and macOS power settings were left untouched. [Activation and recovery](docs/deployment.md#activate-epochbyte-autonomous-publishing) · [Evaluation](docs/evaluation.md#phase-9-autonomous-release-validation)
+
+### Validation and capacity
+
+| Check | Result |
+| --- | --- |
+| Backend regressions | 146 passed, including the autonomous scheduler and release scenarios. |
+| Frontend regressions | 5 passed. TypeScript, ESLint and production build passed. |
+| Python and database | Compilation, Alembic consistency, migration from the live workspace’s older revision, fresh SQLite migration and post-migration integrity checks passed. |
+| Dashboard and operations | Production browser smoke and plist lint passed. Login startup, wake recovery on the actual Mac and live public release remain unverified. |
+| Security | No configured secret matches or common credential patterns were detected in repository files and reachable Git blobs. The ignored `.env` is mode 600. npm audit and pip-audit reported zero known vulnerabilities. |
+
+A first-pass daily run should use about nine model calls, including one Gemini image review, plus RSS reads. Corrections and provider fallback can use more. EpochByte’s current shared request cap is 61 per UTC day. Five to eight fresh portraits typically reserve 1,000–1,600 Cloudflare Neurons, with up to 2,400 reserved if all four extra attempts are used. The daily budget remains 9,000. A first-pass release uses one upload call from the upload bucket, about 52 general Data API units for the update and minimum status reads, plus any additional poll, reconciliation or analytics calls. Google Analytics has separate limits. Estimated paid API cost is ₹0. [YouTube quota](https://developers.google.com/youtube/data/guides/quota_and_compliance_audits)
+
+The offline media run spent about 22 seconds across media stages on this Mac and produced an 11.9 MB MP4. That measurement excludes live research, image generation, uploads and retry waits. Prior exports used roughly 10–40 MB, plus retained assets and checkpoints. The capacity plan starts with 4 GiB available RAM and 20 GiB workspace storage. [Resource envelope](docs/deployment.md#resource-envelope)
+
+### Implementation files
+
+- Created `backend/app/services/publishing_controls.py`, `publishing_gate.py`, and `autonomous_release.py` under the same services directory, plus `backend/migrations/versions/0009_autonomous_publishing.py`.
+- Updated the scheduler, dashboard jobs, analytics reports and strategy, video pipeline and runs, YouTube OAuth, upload and publication services in `backend/app/services/`. Updated the analytics agent, Gemini adapter and task instructions in `backend/app/agents/`.
+- Updated `backend/app/api/dashboard.py`, `backend/app/api/youtube.py`, `backend/app/core/config.py`, `backend/app/models/database.py`, `backend/app/schemas/strategy.py`, `backend/app/schemas/video.py`, `backend/app/tools/cloudflare_images.py`, `backend/app/tools/youtube.py`, `backend/autotube/__main__.py` and `.env.example`.
+- Updated `frontend/src/Automation.tsx`, `Analytics.tsx`, `types.ts` and `dashboard.test.tsx`. Added coverage in `backend/tests/test_automation.py` and `test_research_providers.py`.
+- Updated `README.md`, this status report, `docs/architecture.md`, `docs/deployment.md`, `docs/evaluation.md` and `docs/portfolio.md`.
+
+## November 27, 2026 · Direct public publishing
+
+- EpochByte public releases use resumable `videos.insert` with explicit public visibility. The 17:00 IST slot requires approval of the exact validated MP4 and YouTube metadata. Receipt reconciliation and the emergency stop remain available. Owner readback checks public visibility, successful processing and disclosures. A missing synthetic disclosure field prompts an exact-video Studio check.
+- A live token refresh and owner-channel read confirmed the existing grant has `youtube.upload` and `youtube.readonly`. Analytics is optional. Google removed the unverified-project private-only restriction on November 2, 2026. The separate OAuth app verification requirements depend on the project's audience and configuration. [Google revision history](https://developers.google.com/youtube/data/revision_history#november-2-2026) · [OAuth verification exceptions](https://support.google.com/cloud/answer/13464323)
+- **Why the Moon Changes Shape** is staged for one explicitly approved EpochByte public test. The 34.6-second export uses two NASA Science references and original diagrams. The source, render and publishing checks passed. [MP4](output/videos/04b26c29-5a10-4a82-8841-1d09e338137c/autotube.mp4) · [Exact approval package](output/direct-public-test/approval-package.json)
+- Daily automation and the persistent upload switches are off. The Mars receipt still records private visibility. The next live YouTube write requires approval of the staged Short. [Test and recovery runbook](docs/deployment.md#activate-epochbyte-autonomous-publishing)
+- **One-off test passed.** On November 27 at 11:50 a.m. IST, YouTube recorded the public release of [Why the Moon Changes Shape](https://www.youtube.com/shorts/f6Ww_i5OU10) on EpochByte. The receipt journal and channel uploads list confirmed one upload. Owner readback confirmed successful processing, the approved metadata and audience setting. Studio confirmed **AI use: Yes**, and the Shorts URL resolved with no sign-in. The initial receipt readback needed read-only reconciliation. The existing Mars Short was verified private, and daily automation remains off. [Verification report](output/direct-public-test/live-verification.json)

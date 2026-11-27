@@ -26,8 +26,8 @@ class AppConfig(BaseSettings):
     admin_token: SecretStr | None = None
     dashboard_password: SecretStr | None = Field(default=None, min_length=16, max_length=512)
     research_checkpoint_path: Path = BACKEND_DIR / "research-checkpoints.db"
-    llm_primary_provider: Literal["gemini", "groq"] = "gemini"
-    llm_fallback_provider: Literal["gemini", "groq", "none"] = "none"
+    llm_primary_provider: Literal["gemini", "groq"] = "groq"
+    llm_fallback_provider: Literal["gemini", "groq", "none"] = "gemini"
     groq_api_key: SecretStr | None = None
     groq_free_tier_confirmed: bool = False
     gemini_api_key: SecretStr | None = None
@@ -63,6 +63,7 @@ class AppConfig(BaseSettings):
     youtube_checkpoint_path: Path = BACKEND_DIR / "youtube-checkpoints.db"
     youtube_uploads_enabled: bool = False
     youtube_nonprivate_enabled: bool = False
+    daily_public_review_enabled: bool = False
 
     @field_validator("admin_token")
     @classmethod

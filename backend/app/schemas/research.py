@@ -56,6 +56,10 @@ class EvidenceProposals(StructuredOutput):
     excerpts: list[EvidenceProposal] = Field(max_length=8)
 
 
+class EvidenceSelection(StructuredOutput):
+    passage_ids: list[Annotated[int, Field(strict=True)]] = Field(max_length=8)
+
+
 class Evidence(EvidenceProposal):
     evidence_id: ShortText
 

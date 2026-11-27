@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How AutoTube AI uses, stores, shares, and deletes data.">
+  <title>Privacy policy | AutoTube AI</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="index.html">AutoTube AI</a>
+    <nav aria-label="Site navigation">
+      <a href="privacy.html" aria-current="page">Privacy policy</a>
+      <a href="terms.html">Terms of service</a>
+    </nav>
+  </header>
+  <main class="policy">
+    <h1>Privacy policy</h1>
+    <p class="muted">Effective November 26, 2026</p>
+    <p>AutoTube AI is an operator-run application. It uses YouTube API Services to manage authorized uploads and, when separately authorized, to read aggregate video analytics. Google processes account authorization and YouTube requests under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
+
+    <h2>Google and YouTube data</h2>
+    <ul>
+      <li>AutoTube AI uses OAuth access and refresh tokens to make authorized Google requests. It receives the connected channel ID and uploads playlist ID to verify the channel and find uploads when a transfer is interrupted.</li>
+      <li>For publishing, it sends the video file and its title, description, tags, category, audience and synthetic-content declarations, and requested visibility to YouTube. It reads the video ID, processing and visibility status, publication time when available, and reconciliation information to verify the result.</li>
+      <li>With analytics permission, it requests aggregate metrics for the operator’s authorized videos, such as views, engagement and retention. The local dashboard uses the reports for editorial review and strategy. AutoTube AI does not collect individual viewer profiles through these reports.</li>
+    </ul>
+
+    <h2>Storage and sharing</h2>
+    <p>The local workspace stores YouTube receipts, workflow history, generated files, and any collected analytics. OAuth credentials and resumable upload session URLs are encrypted in the local database. Analytics snapshots older than 30 days are excluded from app views and removed during later collection. Upload records and local project records can persist until the operator disconnects or removes them from the workspace. Any backups are controlled by the operator. The local app uses session cookies for dashboard sign-in and a short-lived cookie to match a Google authorization response to the browser that started it.</p>
+    <p>AutoTube AI shares upload content and associated metadata with YouTube for the requested operation. If the operator enables generation providers, Groq or Gemini can receive source excerpts, instructions, draft text, or editorial guidance. Gemini can receive sampled illustrations for review, and Cloudflare Workers AI can receive illustration prompts. Raw YouTube performance reports, OAuth tokens, and private upload links are not included in these generation prompts. AutoTube AI does not sell Google user data or use it for advertising.</p>
+    <p>The public website has no sign-in, forms, embeds, tracking scripts, or connection to the local workspace. When GitHub Pages hosts these pages, GitHub may process visitor information to deliver and protect the service. See the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
+
+    <h2>Revocation, deletion, and contact</h2>
+    <p>The operator can disconnect YouTube in the local application. AutoTube AI attempts to revoke access with Google and clears the active connection, credentials, cached YouTube analytics, and stored remote receipt details. Local content, approval history, and duplicate-prevention records may remain. You can also revoke AutoTube AI’s access from <a href="https://security.google.com/settings/security/permissions">Google Account permissions</a>.</p>
+    <p>For privacy questions or deletion requests, contact the developer using the support email shown on the AutoTube AI Google consent screen. If you maintain the workspace yourself, review any local backups when removing stored copies. Removing local data or revoking access does not delete a video on YouTube. Use YouTube Studio to manage or remove an uploaded video.</p>
+  </main>
+  <footer>
+    <a href="index.html">Home</a>
+    <a href="terms.html">Terms of service</a>
+  </footer>
+</body>
+</html>

@@ -40,7 +40,7 @@ def test_feed_parser_rejects_dtd():
         parse_feed(b"<!DOCTYPE rss><rss/>", {"www.nasa.gov"})
 
 
-def test_rss_never_follows_redirects_or_fetches_unapproved_urls():
+def test_rss_never_follows_redirects_to_unapproved_urls():
     requests = []
 
     def handler(request):
@@ -52,9 +52,11 @@ def test_rss_never_follows_redirects_or_fetches_unapproved_urls():
         with pytest.raises(ResearchProblem, match="supported RSS feed"):
             loader.discover(ChannelSettings(preferred_sources=["https://unknown.example/rss"]))
         assert requests == []
-        with pytest.raises(ResearchProblem, match="No usable entries"):
-            loader.discover(ChannelSettings(preferred_sources=[FEED]))
-        assert requests == [FEED]
+        documents, notes = loader.discover(ChannelSettings(preferred_sources=[FEED]))
+        assert not documents
+        assert requests[0] == FEED
+        assert all("redirect outside approved HTTPS hosts" in note for note in notes)
+        assert "https://unapproved.example/" not in requests
 
 
 def test_gemini_posts_a_tool_free_schema_and_accounts_for_transient_attempts(monkeypatch):
@@ -196,3 +198,103 @@ def test_groq_waits_for_token_headroom_from_response_headers(monkeypatch):
         model.send({})
     wait.assert_called_once()
     assert 11 < wait.call_args.args[0] < 13
+
+
+def test_gemini_visual_review_receives_labeled_actual_images():
+    from base64 import b64decode
+
+    from PIL import Image
+    from app.core.config import AppConfig
+    from app.services.publishing_gate import review_images
+    from types import SimpleNamespace
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
+    with TemporaryDirectory() as work:
+        sample = Path(work) / "art.png"
+        Image.new("RGB", (144, 256), "#5577aa").save(sample)
+        video = SimpleNamespace(media=[SimpleNamespace(path=sample)])
+        reserve, record = Mock(), Mock()
+
+        def handler(request):
+            data = json.loads(request.content)
+            parts = data["contents"][0]["parts"]
+            assert json.loads(parts[0]["text"])["visual_briefs"][0]["image"] == 1
+            assert parts[1]["inlineData"]["mimeType"] == "image/jpeg"
+            assert b64decode(parts[1]["inlineData"]["data"]).startswith(b"\xff\xd8")
+            return httpx.Response(200, json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": '{"passed":true,"issues":[]}'},
+                ]}}],
+            })
+
+        config = AppConfig(_env_file=None, gemini_api_key="fixture-key", gemini_free_tier_confirmed=True)
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            result = review_images(config, client, video, {"visual_briefs": [{"image": 1}]}, reserve, record)
+        assert result.passed
+        reserve.assert_called_once_with(GeminiModel.name)
+        assert record.call_args.args[0] == GeminiModel.name
+
+
+def test_unavailable_and_malformed_feeds_do_not_block_independent_publishers():
+    from app.tools.research_sources import SUPPLEMENTAL_FEEDS
+
+    legacy = "https://science.nasa.gov/feed/"
+    article_feed = SUPPLEMENTAL_FEEDS[2]
+    calls = []
+
+    def handler(request):
+        url = str(request.url)
+        calls.append(url)
+        if url == FEED:
+            raise httpx.ReadTimeout("read timed out", request=request)
+        if url == legacy:
+            return httpx.Response(200, content=b'<rss xmlns:a="x"xmlns:b="y" />')
+        if url == article_feed:
+            return httpx.Response(200, content=SAMPLE_FEED.replace(b"www.nasa.gov", b"esahubble.org"))
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        documents, notes = ApprovedRssSources(client).discover(ChannelSettings(preferred_sources=[FEED, legacy]))
+    assert calls.count(FEED) == 2 and calls.count(legacy) == 1
+    assert [str(document.url) for document in documents] == ["https://esahubble.org/sample/"]
+    assert any("transient" in note and "ReadTimeout" in note for note in notes)
+    assert any("unusable" in note and "invalid token" in note for note in notes)
+    assert any("HTTP 404" in note for note in notes)
+
+
+def test_alternatives_fetch_full_article_and_linked_official_corroboration():
+    from app.agents.research import rank_topics
+    from app.schemas.research import TopicProposal
+
+    original, = parse_feed(
+        SAMPLE_FEED.replace(b"Sample article", b"Hubble Roman").replace(b"/sample/", b"/hubble-roman/"),
+        {"www.nasa.gov"},
+    )
+    topic, = rank_topics([TopicProposal(
+        title="Hubble and Roman", angle="Compare the observatories", source_ids=[original.source_id],
+        relevance=95, visual_potential=89, educational_value=95,
+    )], [original], [], [])
+    calls = []
+
+    def handler(request):
+        path = request.url.path
+        calls.append(path)
+        if path == "/":
+            return httpx.Response(200, text="<main></main>")
+        if path == "/hubble-roman/":
+            return httpx.Response(200, text="""<main><article><p>This full official article contains
+                relevant evidence unavailable in the RSS summary.</p>
+                <a href="https://science.nasa.gov/hubble-vs-roman/">Official comparison</a>
+                <a href="https://example.org/hubble-roman/">Unapproved article</a></article></main>""")
+        assert path == "/hubble-vs-roman/"
+        return httpx.Response(200, text="""<title>Hubble and Roman comparison</title><main>
+            <p>The comparison provides additional official evidence for independent factual verification.</p></main>""")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        documents, notes = ApprovedRssSources(client).alternatives(topic, [original])
+    assert calls == ["/hubble-roman/", "/", "/hubble-vs-roman/"]
+    assert len(documents) == 2 and not notes
+    assert documents[0].source_id != original.source_id
+    assert "unavailable in the RSS summary" in documents[0].text
+    assert "independent factual verification" in documents[1].text

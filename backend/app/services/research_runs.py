@@ -25,6 +25,7 @@ from app.models.database import ChannelConfigRow, LLMUsageRow, ModelUsageRow, Vi
 from app.schemas.research import ResearchMode
 from app.schemas.settings import ChannelSettings
 from app.schemas.strategy import ApprovedStrategy
+from app.services.publishing_controls import test_production_budget
 from app.tools.research_sources import APPROVED_FEEDS, ApprovedRssSources, ResearchSources
 
 TERMINAL = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -65,6 +66,8 @@ def reserve_model_request(
 ) -> None:
     with Session(engine) as session:
         limit = read_channel_settings(session).daily_api_request_limit
+        if video and limit:
+            limit = max(limit, test_production_budget(session, str(run_id), utc_now()) or limit)
         budget = "API request" if video else "model request"
         reserve_daily_request(session, limit, budget)
         run_table = VideoProductionRow if video else WorkflowRunRow
@@ -166,10 +169,9 @@ class ResearchRunner:
         self.require_live_credentials()
         if (
             not settings.niche or not settings.daily_api_request_limit
-            or not settings.preferred_sources
             or any(str(feed) not in APPROVED_FEEDS for feed in settings.preferred_sources)
         ):
-            raise ResearchProblem("live_setup", "Set a niche, a positive API request limit, and approved RSS feeds")
+            raise ResearchProblem("live_setup", "Set a niche and a positive API request limit, and use only approved RSS feeds")
 
     def create(
         self, mode: ResearchMode, *, strategy_id: UUID | None = None, manual_topic: str | None = None,
@@ -212,6 +214,22 @@ class ResearchRunner:
             if data is not None:
                 state = WorkflowState.model_validate(data)
                 reconcile_requests(session, row, state)
+                if row.status == RunStatus.QUEUED and row.stage == WorkflowStage.LOAD_CONTEXT:
+                    # Explicit requeue of a failed daily test. The prior checkpoint stays in the timeline.
+                    if (state.stage is WorkflowStage.COLLECT_EVIDENCE and state.selected_topic and state.errors
+                            and state.errors[-1].code == "invalid_model_output"):
+                        state.status = RunStatus.QUEUED
+                        state.finished_at = None
+                        state.research_notes.append("Resumed evidence collection using numbered source passages.")
+                        state.errors = []
+                        return state
+                    attempted = state.topic_attempts or ([state.selected_topic.title] if state.selected_topic else [])
+                    return WorkflowState(
+                        run_id=state.run_id, channel_config=state.channel_config,
+                        created_at=state.created_at, research_mode=state.research_mode, strategy=state.strategy,
+                        manual_topic=state.manual_topic, api_usage=state.api_usage, topic_attempts=attempted,
+                        research_notes=[*state.research_notes, "Restarted research in the original daily generation test slot."],
+                    )
                 if row.status == RunStatus.PAUSED and state.status not in TERMINAL:
                     state.status = RunStatus.PAUSED
                     state.stage = WorkflowStage(row.stage)
@@ -305,7 +323,7 @@ class ResearchRunner:
         graph = build_research_graph(model, sources, titles, historical_titles=historical).compile(checkpointer=saver)
         snapshot = graph.get_state(config)
         initial: CheckpointState | None = None
-        if "data" not in snapshot.values:
+        if "data" not in snapshot.values or (state.status is RunStatus.QUEUED and snapshot.next == ()):
             state.status = RunStatus.RUNNING
             initial = {"data": state.model_dump(mode="json")}
 

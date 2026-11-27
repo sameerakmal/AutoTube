@@ -82,6 +82,11 @@ export default function AnalyticsPage() {
     <Data query={query}>{({ report, history }) => {
       if (report.source !== 'youtube') return <Panel><Empty title="YouTube analytics unavailable" /></Panel>
       const snapshot = history.at(-1)
+      const publishingComparisons = report.comparisons.filter((item) =>
+        item.dimension === 'publishing_window' && item.metric === 'averageViewPercentage' && item.status === 'observed')
+      const candidates = new Set(publishingComparisons.map((item) => item.higher_group))
+      publishingComparisons.forEach((item) => candidates.delete(item.lower_group))
+      const suggestedWindow = candidates.size === 1 ? [...candidates][0] : null
       return <>
         {!report.videos.length && <Panel><Empty title="No YouTube analytics available">{human(report.reason)}</Empty></Panel>}
         {!!report.videos.length && !id && <Panel title="Stored video samples"><ul className="detail-list panel-body">
@@ -102,6 +107,9 @@ export default function AnalyticsPage() {
             {snapshot ? <SnapshotData snapshot={snapshot} /> : <Empty title="No stored snapshot for this Short" />}
           </div></Panel>
         </div>}
+        {suggestedWindow && <Panel title="Publishing time trial"><p className="panel-body">
+          First-week retention was higher in the sampled {suggestedWindow} window. Consider testing this window.
+        </p></Panel>}
         <Panel title="Performance comparisons" action={<span className="muted">
           {report.videos.filter((video) => video.eligible).length} eligible / {report.videos.length} sampled
         </span>}><ComparisonList items={report.videos.length ? report.comparisons : []} /></Panel>

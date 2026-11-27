@@ -2,7 +2,7 @@
 
 ## GitHub repository description
 
-Local, checkpointed AI workflow for researching, producing, and reviewing evidence-backed YouTube Shorts with LangGraph, Kokoro, FFmpeg, and human approval.
+Local, checkpointed AI workflow for researching, producing, and publishing evidence-backed YouTube Shorts with LangGraph, Kokoro, FFmpeg, and configurable approval.
 
 ## Resume bullets
 
@@ -10,13 +10,15 @@ Local, checkpointed AI workflow for researching, producing, and reviewing eviden
 - Integrated LLM shot planning and Cloudflare image generation with local Kokoro narration and FFmpeg QA. Verified a 1080 × 1920, 35.733-second private YouTube export using five generated shots and 937.8 reported Neurons across initial images and editorial refinements.
 - Built a FastAPI and React operator dashboard with revision-bound approval, resumable upload reconciliation, and analytics-backed strategy drafts. Evaluated against a fixed workflow that stopped on an unsupported claim and an interrupted render, while LangGraph recovered both cases.
 
+- Implemented an opt-in autonomous release path with automated editorial and media checks, private processing verification, one release per local day and duplicate protection across interrupted uploads. Validated release and recovery with mocked providers.
+
 ## Two-minute interview explanation
 
 **0:00–0:30** — “I built AutoTube to automate the repetitive parts of creating an educational YouTube Short while keeping factual and publishing decisions visible to an editor. It takes a niche and approved sources, proposes an evidence-backed topic, and produces a previewable vertical video with source credits.”
 
 **0:30–1:10** — “The research model proposes topics and quotes. Python verifies the quote against the saved source and checks the citations. A critic grades each script segment. LangGraph can route an unsupported claim back to script generation, or turn a contradiction into another evidence pass. Visual Director plans shots. Kokoro provides local narration, and FFmpeg renders and validates the Short.”
 
-**1:10–1:40** — “SQLite checkpoints preserve decisions and let a run resume. A separate database journal protects daily quota reservations and remote upload side effects. Approval is tied to a video hash and a revision, and transfer requires separate authorization.”
+**1:10–1:40** — “SQLite checkpoints preserve decisions and let a run resume. A separate database journal protects daily quota reservations and remote upload side effects. Human approval is tied to a video hash and revision. The optional autonomous path uses channel-specific authorization, automated validation, private processing and a verified public release.”
 
 **1:40–2:00** — “I compared the graph with a fixed workflow using the same source fixture and model responses. Both passed the clean case. The graph repaired the bad hook at the cost of two extra model calls and recovered a stopped FFmpeg render. I verified a prior private upload. Real audience strategy impact remains unmeasured.”
 

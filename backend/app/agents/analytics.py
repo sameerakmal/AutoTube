@@ -37,7 +37,10 @@ def duration_band(seconds: float | None) -> str | None:
 
 def analyze(videos: list[VideoPerformance], *, source="youtube", reason: str | None = None) -> PerformanceReport:
     comparisons = []
-    for dimension in ("topic_family", "hook_style", "duration", "visual_style"):
+    core_dimensions = ("topic_family", "hook_style", "duration", "visual_style")
+    extra_dimensions = ("narration_pacing", "title_style", "description_style", "publishing_window")
+    comparisons_enabled = (*core_dimensions, *(name for name in extra_dimensions if any(getattr(video, name) for video in videos)))
+    for dimension in comparisons_enabled:
         for metric in COMPARISON_METRICS:
             grouped = {}
             for video in videos:
@@ -72,3 +75,14 @@ def analyze(videos: list[VideoPerformance], *, source="youtube", reason: str | N
                     higher_group=high if separated else None, lower_group=low if separated else None,
                 ))
     return PerformanceReport(source=source, videos=videos, comparisons=comparisons, reason=reason)
+
+
+def observed_winner(report: PerformanceReport, dimension: str) -> str | None:
+    if report.source != "youtube":
+        return None
+    observations = [
+        item for item in report.comparisons if item.dimension == dimension
+        and item.metric == "averageViewPercentage" and item.status == "observed"
+    ]
+    winners = {item.higher_group for item in observations} - {item.lower_group for item in observations}
+    return winners.pop() if len(winners) == 1 else None

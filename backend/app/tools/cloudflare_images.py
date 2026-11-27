@@ -14,7 +14,7 @@ from uuid import UUID
 import httpx
 from PIL import Image
 
-from app.agents.provider import retry_delay, utc_now
+from app.agents.provider import ResearchProblem, retry_delay, utc_now
 from app.core.config import AppConfig
 
 MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
@@ -54,7 +54,7 @@ class ImageLedger:
                 CREATE INDEX IF NOT EXISTS image_requests_run ON image_requests (account, run_id);
             """)
 
-    def reserve(self, run_id: UUID, target: str) -> int | None:
+    def reserve(self, run_id: UUID, target: str, *, strict_quota: bool = False, allow_additional_run: bool = False) -> int | None:
         day = utc_now().date().isoformat()
         run = str(run_id)
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -62,8 +62,6 @@ class ImageLedger:
             owner = db.execute(
                 "SELECT run_id FROM image_runs WHERE account = ? AND utc_day = ?", (self.account, day),
             ).fetchone()
-            if owner is not None and owner[0] != run:
-                return None
             total, blocked = db.execute(
                 """SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0),
                           COALESCE(MAX(status IN (401, 402, 403, 429)
@@ -72,7 +70,10 @@ class ImageLedger:
                 (self.account, day),
             ).fetchone()
             estimate = RESERVATION * 1000
-            if blocked or total + estimate > DAILY_LIMIT * 1000:
+            slot_owned = owner is not None and owner[0] != run
+            if blocked or total + estimate > DAILY_LIMIT * 1000 or (slot_owned and not allow_additional_run):
+                if strict_quota:
+                    raise ResearchProblem("cloudflare_quota", "Cloudflare's free-tier allowance is unavailable for this run.")
                 return None
             first, extras, target_attempts = db.execute(
                 """SELECT COALESCE(SUM(initial), 0), COALESCE(SUM(1 - initial), 0),
@@ -121,7 +122,8 @@ class CloudflareImages:
             except (sqlite3.Error, OSError):
                 pass
 
-    def generate(self, run_id: UUID, target: str, prompt: str) -> tuple[Path, str] | None:
+    def generate(self, run_id: UUID, target: str, prompt: str, *, strict_quota: bool = False,
+                 allow_additional_run: bool = False) -> tuple[Path, str] | None:
         signature = json.dumps([MODEL, WIDTH, HEIGHT, prompt], ensure_ascii=False)
         key = sha256(signature.encode()).hexdigest()
         cache = self.config.video_output_dir.resolve() / ".image-cache" / f"{key}.png"
@@ -139,7 +141,10 @@ class CloudflareImages:
         for attempt in range(2):
             delay = None
             try:
-                request_id = self.ledger.reserve(run_id, target)
+                options = {"strict_quota": True} if strict_quota else {}
+                if allow_additional_run:
+                    options["allow_additional_run"] = True
+                request_id = self.ledger.reserve(run_id, target, **options)
                 if request_id is None:
                     return None
                 with self.client.stream(
@@ -152,6 +157,8 @@ class CloudflareImages:
                         result = self.decode(response)
                         self.cache(cache, result)
                         return cache, key
+                    if status in {402, 429} and strict_quota:
+                        raise ResearchProblem("cloudflare_quota", "Cloudflare rejected the request under its free-tier quota.")
                     if status != 408 and status < 500:
                         return None
                     delay = retry_delay(response)

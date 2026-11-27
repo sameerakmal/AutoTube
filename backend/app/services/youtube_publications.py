@@ -31,6 +31,7 @@ from app.schemas.youtube import (
     MetadataCopy, MetadataEdit, PublicationStatus, PublicationView, ReviewDecision, UploadEvent, UploadSummary,
     YouTubeMetadata, validate_text,
 )
+from app.services.publishing_controls import autonomous_run
 from app.services.research_runs import record_model_tokens, reserve_model_request
 from app.services.video_runs import VideoRunner
 from app.tools.video_tools import VideoProblem
@@ -156,7 +157,7 @@ class Publications:
                 raise YouTubeProblem("video_not_ready", "A completed, verified video is required.", 404)
             return safe_artifact(self.config, video_id, video.video_path)
 
-    def generate(self, video: VideoState, *, allow_model: bool = True) -> tuple[YouTubeMetadata, str]:
+    def generate(self, video: VideoState, *, allow_model: bool = True, editorial_hint: dict | None = None) -> tuple[YouTubeMetadata, str]:
         if allow_model and video.inputs.mode is ResearchMode.LIVE and configured_providers(self.config):
             model = build_model(
                 self.config, self.client, video.inputs.settings.retry_limit,
@@ -167,6 +168,7 @@ class Publications:
                 "topic": video.inputs.title, "language": video.inputs.settings.language,
                 "audience": video.inputs.settings.target_audience,
                 "script": [segment.narration for segment in video.inputs.script.draft.segments().values()],
+                **({"editorial_hint": editorial_hint} if editorial_hint else {}),
             }, MetadataCopy)
             return YouTubeMetadata(**copy.model_dump()), model.provider
         title = " ".join(
@@ -205,6 +207,8 @@ class Publications:
 
     def prepare(self, video_id: UUID, *, allow_model: bool = True) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
+            if autonomous_run(session, str(video_id)):
+                raise YouTubeProblem("autonomous_upload_owned", "Use Automation for this autonomous production.")
             row = session.get(YouTubePublicationRow, str(video_id))
             if row is None:
                 path = self.media_path(video_id)
@@ -237,6 +241,8 @@ class Publications:
         self, video_id: UUID, replacement_id: UUID, revision: int, *, made_for_kids: bool | None = None,
     ) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
+            if autonomous_run(session, str(video_id)) or autonomous_run(session, str(replacement_id)):
+                raise YouTubeProblem("autonomous_upload_owned", "Use Automation for this autonomous production.")
             previous = publication_row(session, video_id)
             if previous.revision != revision:
                 raise YouTubeProblem("approval_stale", "Reload the current metadata revision.", 409)
@@ -289,6 +295,8 @@ class Publications:
 
     def edit(self, video_id: UUID, edit: MetadataEdit) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
+            if autonomous_run(session, str(video_id)):
+                raise YouTubeProblem("autonomous_upload_owned", "Use Automation for this autonomous production.")
             row = publication_row(session, video_id)
             if row.status == PublicationStatus.AWAITING_APPROVAL:
                 self.checkpoint(row)
@@ -325,6 +333,8 @@ class Publications:
         self, video_id: UUID, decision: ReviewDecision, *, revision_note: str | None = None,
     ) -> PublicationView:
         with publication_lock(self.config), Session(self.engine) as session:
+            if autonomous_run(session, str(video_id)):
+                raise YouTubeProblem("autonomous_upload_owned", "Use Automation for this autonomous production.")
             row = publication_row(session, video_id)
             if decision.revision != row.revision:
                 raise YouTubeProblem("approval_stale", "Reload the current metadata revision.")

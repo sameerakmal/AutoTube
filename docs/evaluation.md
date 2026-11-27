@@ -109,3 +109,18 @@ The live artifacts named in the table are ignored local evidence. The measured P
 | Errors, cleanup and resources | Exercised provider cooldowns, malformed responses, render timeout and scratch cleanup, and service SIGTERM. Reviewed context-managed provider clients, SQLite sessions, file descriptors and subprocess lifecycle. The RSS and CPU sample describes one offline workload. |
 | Quotas and account boundaries | Exercised shared UTC request reservation, the Cloudflare account ledger and 429 persistence, and private-only dashboard transfer authorization. The live configuration stays disabled for daily automation and both upload switches. |
 | Dashboard and documentation | Checked the production build with an isolated service and headless Chrome. Verified desktop navigation, mobile menu, session lifecycle and local setup commands. Updated the README, deployment guide and portfolio claims to reflect the measured scope. |
+
+## Phase 9 autonomous release validation
+
+| Boundary | Evidence |
+| --- | --- |
+| Daily scheduling | A mocked clock crossed 17:00 Asia/Kolkata, recovered the latest missed slot after restart, and exercised same-day catch-up. A second scheduler or Run now reused the reserved day. |
+| Safety | Mocked evidence, script critique, visual review, video QA, narration, rendering and image quota failures blocked upload. A metadata-only failure received one correction and another review. An actual local render used Kokoro, FFmpeg and original music and passed at 30.633 seconds, 1080 × 1920, 30 FPS with 14 captions. |
+| Release | Mocked YouTube confirmed upload started private, both disclosures survived processing, the exact same ID went public and a follow-up read confirmed it. A lost public update response reconciled on restart with one update and one insert. A missing upload receipt was found using the unique marker. |
+| Controls | A processing failure, repeated terminal failures, emergency stop and a consumed public slot prevented unauthorized writes. Browser checks confirmed the schedule default, mode selector, state changes and rejection of activation with the server switches disabled. |
+| OAuth | A live refresh and read-only channel check verified EpochByte. The current encrypted grant has upload and read-only scopes. A new grant is required for visibility updates and for Analytics. The Google Cloud project’s production status and public account eligibility still need operator confirmation. |
+| Persistence | Both workspace databases passed SQLite integrity and Alembic checks after verified SQLite backups and migration. The previous Mars receipt remained private. Production macOS login, sleep and network behavior still need the device verification in the deployment runbook. |
+
+Automated checks use source snapshots, critic decisions, decoded media and sampled actual illustrations. They cannot certify factual accuracy for every claim, guarantee accessibility or Community Guidelines compliance, replace rights clearance, or predict YouTube enforcement. The no-audience-data and insufficient-cohort states keep editorial suggestions experimental. Only cohort evidence or live metrics actually returned by YouTube enter recommendations.
+
+Run `.venv/bin/pytest -q` from `backend/`, then run `npm --prefix frontend test` from the repository root. The live grant check uses `python -m autotube youtube-publishing-check --refresh` in the EpochByte workspace and performs no video mutation.

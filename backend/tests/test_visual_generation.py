@@ -206,3 +206,16 @@ def test_secondary_shots_snap_to_narration_cues(tmp_path):
         for segment, fraction in [("hook", 0), ("scene_1", 0), ("scene_1", 0.5), ("closing", 0)]
     ]
     assert shot_lengths(narration, assets) == [30, 39, 21, 30]
+
+
+def test_extra_production_keeps_free_neuron_ceiling_and_original_daily_owner(tmp_path):
+    ledger = ImageLedger(tmp_path / "neurons.db", ACCOUNT)
+    owner, authorized_test, unrelated = uuid4(), uuid4(), uuid4()
+    request = ledger.reserve(owner, "hook")
+    ledger.settle(request, httpx.Response(200, headers={"cf-ai-neurons": "8750"}))
+    assert ledger.reserve(authorized_test, "hook") is None
+    assert ledger.reserve(authorized_test, "hook", allow_additional_run=True) is not None
+    assert ledger.reserve(unrelated, "hook") is None
+    assert ledger.reserve(authorized_test, "closing", allow_additional_run=True) is None
+    with sqlite3.connect(ledger.path) as db:
+        assert db.execute("SELECT run_id FROM image_runs").fetchone() == (str(owner),)

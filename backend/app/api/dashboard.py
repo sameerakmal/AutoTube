@@ -2,35 +2,37 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import FileResponse
 from langgraph.checkpoint.sqlite import SqliteSaver
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy import func, select
 
 from app.agents.provider import ResearchProblem, utc_now
 from app.agents.routing import provider_availability
 from app.api.dashboard_auth import NO_STORE
 from app.api.dependencies import DatabaseSession, require_admin
-from app.api.youtube import OAuth, PublicationService, google_client
+from app.api.youtube import OAuth, PublicationService, authorize, google_client
 from app.graph.state import RunStatus
 from app.models.database import (
     AnalyticsSnapshotRow, AutomationRunRow, DashboardRevisionRequestRow, ModelUsageRow, StrategyRunRow,
     VideoProductionRow, WorkflowRunRow, YouTubeConnectionRow, YouTubePublicationRow, YouTubeUploadRow,
 )
 from app.schemas.strategy import AnalyticsSnapshot
-from app.schemas.youtube import PublicationStatus, ReviewDecision, ReviewRequest
-from app.services import dashboard_jobs
+from app.schemas.youtube import MetadataEdit, PublicationStatus, ReviewDecision, ReviewRequest
+from app.services import autonomous_release, dashboard_jobs
 from app.services.analytics_reports import performance_report
 from app.services.automation import Schedule
-from app.services.research_runs import ResearchRunner, read_channel_settings, workspace_lock
+from app.services.publishing_controls import AUTONOMOUS, EPOCHBYTE, PUBLIC_ZONE, autonomous_run
+from app.services.research_runs import ResearchRunner, model_usage, read_channel_settings, workspace_lock
 from app.services.strategies import decide_strategy, propose_strategy, strategy_view
 from app.services.video_runs import VideoRunner
 from app.services.youtube_analytics import MAX_SNAPSHOT_AGE, YouTubeAnalytics
 from app.services.youtube_publications import fingerprint, publication_lock, publication_row, safe_artifact
+from app.services.youtube_uploads import direct_package
 from app.tools.cloudflare_images import DAILY_LIMIT, RESERVATION
 from app.tools.video_tools import VideoProblem
 from app.tools.youtube import YOUTUBE_API, YouTubeProblem
@@ -53,6 +55,13 @@ class RevisionRequest(ReviewRequest):
 
 class Replacement(ReviewRequest):
     replacement_id: UUID
+
+
+class DailyApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approval_sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    confirm_public: StrictBool
+    certify_community_guidelines: StrictBool
 
 
 class StrategyDecision(BaseModel):
@@ -114,6 +123,21 @@ def settings(request: Request, session: DatabaseSession, oauth: OAuth):
     }
 
 
+class PublishingConnection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    accept_youtube_terms: StrictBool
+    analytics: StrictBool = False
+
+
+@router.post("/automation/youtube/connect")
+def connect_automation_youtube(body: PublishingConnection, response: Response, oauth: OAuth):
+    if oauth.config.youtube_channel_id != EPOCHBYTE:
+        raise YouTubeProblem("youtube_channel_mismatch", "Configure the EpochByte channel before connecting.")
+    return authorize(response, oauth, accept_youtube_terms=body.accept_youtube_terms,
+                     analytics=body.analytics)
+
+
 @router.get("/automation")
 def automation(request: Request, session: DatabaseSession):
     return request.app.state.scheduler.snapshot(session)
@@ -133,6 +157,20 @@ def trigger_automation(request: Request):
 def recover_automation(run_id: UUID, request: Request):
     request.app.state.scheduler.recover(run_id)
     return {"id": run_id}
+
+
+class EmergencyControl(BaseModel):
+    stop: StrictBool
+
+
+@router.put("/automation/emergency", status_code=204)
+def automation_emergency(body: EmergencyControl, request: Request):
+    request.app.state.scheduler.emergency(body.stop)
+
+
+@router.post("/automation/{run_id}/reconcile", status_code=204)
+def reconcile_automation(run_id: UUID, request: Request):
+    request.app.state.scheduler.reconcile(run_id)
 
 
 @router.get("/overview")
@@ -327,7 +365,9 @@ def video_context(video_id: UUID, request: Request, session: DatabaseSession):
     review_history = checkpoints(
         config.youtube_checkpoint_path, f"{video_id}:{publication.review_round}", review=True,
     ) if publication else []
+    owner = autonomous_run(session, str(video_id))
     return view_video(request, row, publication, upload) | {
+        "daily_public": bool(owner and owner.dashboard_public),
         "review_checkpoints": review_history,
         "busy": jobs.active(str(video_id)) or jobs.active(str(state.inputs.research_id)),
         "resumable": dashboard_jobs.resumable(state.status),
@@ -375,7 +415,10 @@ def resume_video(video_id: UUID, request: Request, tasks: BackgroundTasks, sessi
         raise YouTubeProblem("resume_unavailable", "This production cannot resume from its current state.", 409)
     application = request.app.state
     research_id = state.inputs.research_id
-    if video_id == dashboard_jobs.production_id(research_id) and session.get(AutomationRunRow, str(research_id)):
+    owner = session.get(AutomationRunRow, str(research_id))
+    if owner and (owner.dashboard_public or video_id == dashboard_jobs.production_id(research_id)):
+        if owner.dashboard_public and autonomous_release.release_video_id(session, research_id) != video_id:
+            raise YouTubeProblem("draft_locked", "A superseded production cannot be restarted.")
         application.scheduler.recover(research_id)
         return {"id": video_id}
     if application.dashboard_jobs.active(str(research_id)):
@@ -390,15 +433,29 @@ def resume_video(video_id: UUID, request: Request, tasks: BackgroundTasks, sessi
 
 @router.get("/approvals")
 def approvals(session: DatabaseSession, page: Page = 0):
-    rows = session.execute(select(YouTubePublicationRow, DashboardRevisionRequestRow)
+    rows = session.execute(select(YouTubePublicationRow, DashboardRevisionRequestRow, AutomationRunRow)
+        .join(VideoProductionRow, VideoProductionRow.id == YouTubePublicationRow.video_id)
+        .outerjoin(AutomationRunRow, AutomationRunRow.id == VideoProductionRow.research_run_id)
+        .where(AutomationRunRow.mode.is_(None) | (AutomationRunRow.mode != AUTONOMOUS))
         .outerjoin(DashboardRevisionRequestRow,
                    (DashboardRevisionRequestRow.video_id == YouTubePublicationRow.video_id)
                    & (DashboardRevisionRequestRow.revision == YouTubePublicationRow.revision))
         .order_by((YouTubePublicationRow.status != PublicationStatus.AWAITING_APPROVAL),
                   YouTubePublicationRow.updated_at.desc(), YouTubePublicationRow.video_id).offset(page * 30).limit(30))
-    return [{"video_id": row.video_id, "revision": row.revision, "status": row.status,
+    return [{"video_id": row.video_id, "revision": row.revision, "status": review_status(row, run),
              "title": row.metadata_draft["title"], "updated_at": iso(row.updated_at),
-             "revision_note": revision.note if revision else None} for row, revision in rows]
+             "revision_note": revision.note if revision else None} for row, revision, run in rows]
+
+
+def review_status(draft, run) -> str:
+    if run and run.dashboard_public and draft.status != PublicationStatus.SUPERSEDED:
+        if run.published_at:
+            return "published"
+        if run.status in {"failed", "paused"}:
+            return run.status
+        if run.stage in {"uploading_publicly", "verifying_public_release"}:
+            return "uploading"
+    return draft.status
 
 
 @router.get("/approvals/{video_id}/preview/{revision}")
@@ -411,6 +468,85 @@ def approval_preview(video_id: UUID, revision: int, service: PublicationService,
         if fingerprint(path) != (row.artifact_sha256, row.size_bytes):
             raise YouTubeProblem("artifact_changed", "The video changed after review preparation.")
         return FileResponse(path, media_type="video/mp4", headers=NO_STORE)
+
+
+@router.get("/approvals/{video_id}/daily")
+def daily_review(video_id: UUID, request: Request, session: DatabaseSession):
+    run = autonomous_run(session, str(video_id))
+    if not run or not run.dashboard_public:
+        return None
+    application = request.app.state
+    draft = publication_row(session, video_id)
+    upload = session.get(YouTubeUploadRow, str(video_id))
+    video = VideoRunner(application.engine, application.config).load(video_id, require_artifact=False)
+    current = autonomous_release.release_video_id(session, UUID(run.id))
+    now = application.scheduler.clock()
+    active = current == video_id and run.day == now.astimezone(PUBLIC_ZONE).date() and not upload
+    reviewable = active and run.status == "awaiting_approval" and draft.status == PublicationStatus.AWAITING_APPROVAL
+    safety = run.safety if current == video_id else None
+    usage = []
+    for run_id in {run.id, draft.video_id, str(dashboard_jobs.production_id(UUID(run.id)))}:
+        usage.extend(model_usage(session, run_id).values())
+    config = application.config
+    neurons = None
+    if config.cloudflare_account_id and config.cloudflare_usage_path.is_file():
+        try:
+            with closing(sqlite3.connect(f"{config.cloudflare_usage_path.resolve().as_uri()}?mode=ro", uri=True)) as ledger:
+                total, = ledger.execute(
+                    "SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0) FROM image_requests WHERE account = ? AND run_id = ?",
+                    (config.cloudflare_account_id.lower(), str(dashboard_jobs.production_id(UUID(run.id)))),
+                ).fetchone()
+                neurons = total / 1000
+        except sqlite3.Error:
+            pass
+    return direct_package(draft) | {
+        "status": review_status(draft, run),
+        "reviewable": reviewable,
+        "editable": reviewable or (active and run.status == "queued" and draft.status == PublicationStatus.APPROVED),
+        "can_regenerate": reviewable and run.correction == 0,
+        "replacement_id": str(current) if current != video_id and session.get(YouTubePublicationRow, str(current)) else None,
+        "day": run.day, "safety": safety,
+        "error": run.error if current == video_id else None,
+        "verification": upload.last_error if upload and (upload.last_error or "").endswith("_readback_missing")
+                        else "verified" if run.published_at and current == video_id else None,
+        "youtube_url": f"https://www.youtube.com/shorts/{upload.youtube_video_id}" if upload and upload.youtube_video_id else None,
+        "factual": video.inputs.script.evaluation,
+        "quality": video.quality.model_dump() | {"passed": video.quality.passed} if video.quality else None,
+        "sources": [{"title": source.title, "url": source.url} for source in video.inputs.sources],
+        "usage": {"model_requests": sum(entry.requests for entry in usage),
+                  "model_tokens": sum(entry.input_tokens + entry.output_tokens for entry in usage),
+                  "cloudflare_neurons": neurons, "estimated_paid_cost_inr": 0},
+    }
+
+
+@router.post("/approvals/{video_id}/daily/approve", status_code=202)
+def approve_daily(video_id: UUID, body: DailyApproval, request: Request, session: DatabaseSession):
+    run = autonomous_run(session, str(video_id))
+    if not run or not run.dashboard_public:
+        raise YouTubeProblem("public_short_unavailable", "Open the current daily Short from the Approval Queue.", 404)
+    if not body.confirm_public or not body.certify_community_guidelines:
+        raise YouTubeProblem("public_confirmation_required", "Confirm the exact public upload and certify compliance.")
+    application = request.app.state
+    autonomous_release.approve(application.engine, application.config, UUID(run.id), video_id,
+                               body.approval_sha256, application.scheduler.clock(), dashboard=True)
+    application.scheduler.wake.set()
+    return {"status": "approved"}
+
+
+@router.patch("/approvals/{video_id}/daily/metadata", status_code=204)
+def edit_daily(video_id: UUID, body: MetadataEdit, request: Request):
+    application = request.app.state
+    with google_client(application.youtube_transport) as client:
+        autonomous_release.review_draft(application.engine, application.config, client, video_id, body.revision,
+                                        application.scheduler.clock(), edit=body)
+
+
+@router.post("/approvals/{video_id}/daily/{action}", status_code=204)
+def decide_daily(video_id: UUID, action: Literal["reject", "regenerate"], body: ReviewRequest, request: Request):
+    application = request.app.state
+    autonomous_release.review_draft(application.engine, application.config, None, video_id, body.revision,
+                                    application.scheduler.clock(), regenerate=action == "regenerate")
+    application.scheduler.wake.set()
 
 
 @router.get("/approvals/{video_id}/revisions")
@@ -431,6 +567,8 @@ def rerender(video_id: UUID, body: ReviewRequest, request: Request, tasks: Backg
              service: PublicationService, session: DatabaseSession):
     replacement_id = dashboard_jobs.rerender_id(video_id, body.revision)
     with publication_lock(service.config):
+        if autonomous_run(session, str(video_id)):
+            raise YouTubeProblem("draft_locked", "Use the daily Approval Queue to regenerate this draft.")
         row = publication_row(session, video_id)
         if row.revision != body.revision or row.status not in {
             PublicationStatus.AWAITING_APPROVAL, PublicationStatus.APPROVED, PublicationStatus.REJECTED,

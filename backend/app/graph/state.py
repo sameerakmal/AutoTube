@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -77,6 +77,11 @@ class WorkflowState(BaseModel):
     sources: list[SourceDocument] = Field(default_factory=list)
     topic_candidates: list[RankedTopic] = Field(default_factory=list)
     selected_topic: RankedTopic | None = None
+    topic_attempts: list[str] = Field(default_factory=list)
+    evergreen_checked: bool = False
+    evidence_strategy: Literal["primary", "expand", "alternative"] = "primary"
+    alternative_source_ids: list[str] = Field(default_factory=list)
+    topic_script_start: int = 0
     evidence: list[Evidence] = Field(default_factory=list)
     script_versions: list[ScriptVersion] = Field(default_factory=list)
     research_notes: list[str] = Field(default_factory=list)

@@ -78,20 +78,24 @@ def record_dispatch_error(engine: Engine, run_id: UUID, code: str | None, messag
 
 
 def advance(engine: Engine, config: AppConfig, transport, run_id: UUID, progress=lambda _stage: None,
-            *, allow_metadata_model: bool = True):
+            *, allow_metadata_model: bool = True, autonomous: bool = False, video_id: UUID | None = None):
     progress("research")
     research = ResearchRunner(engine, config).resume(run_id)
     if research.status is not RunStatus.SUCCEEDED:
         return research
     progress("production")
     runner = VideoRunner(engine, config)
-    video_id = production_id(run_id)
+    primary_id = production_id(run_id)
+    video_id = video_id or primary_id
     with Session(engine) as session:
         exists = session.get(VideoProductionRow, str(video_id)) is not None
     if not exists:
-        runner.create(run_id, use_live_media=True, run_id=video_id)
+        if video_id != primary_id:
+            runner.create_visual_rerender(primary_id, run_id=video_id)
+        else:
+            runner.create(run_id, use_live_media=True, run_id=video_id, **({"original_music": True, "autonomous": True} if autonomous else {}))
     video = runner.resume(video_id)
-    if video.status is RunStatus.SUCCEEDED:
+    if video.status is RunStatus.SUCCEEDED and not autonomous:
         progress("approval_queue")
         with google_client(transport) as client:
             publications = Publications(engine, config, client)

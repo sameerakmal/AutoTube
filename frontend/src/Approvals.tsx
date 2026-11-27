@@ -6,10 +6,12 @@ import { api, useAction, useData } from './api'
 import type { Draft, Metadata, Publication, Settings, Video, VideoDetail } from './types'
 import { Data, date, Empty, Feedback, Heading, human, LinkOut, Pager, Panel, Pill, VideoPreview } from './ui'
 
-export function MetadataForm({ id, publication }: { id: string; publication: Publication }) {
+export function MetadataForm({ id, publication, daily = false, disableSave = false, onDirty }: {
+  id: string; publication: Publication; daily?: boolean; disableSave?: boolean; onDirty?: (dirty: boolean) => void
+}) {
   const metadata = publication.metadata
   const save = useAction((body: Partial<Metadata> & { revision: number }) =>
-    api('/videos/' + id + '/metadata', { method: 'PATCH', body }))
+    api(daily ? '/dashboard/approvals/' + id + '/daily/metadata' : '/videos/' + id + '/metadata', { method: 'PATCH', body }))
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
@@ -20,17 +22,17 @@ export function MetadataForm({ id, publication }: { id: string; publication: Pub
       description: String(fields.get('description')),
       hashtags: String(fields.get('hashtags')).split(',').map((tag) => tag.trim()).filter(Boolean),
       category_id: String(fields.get('category_id')),
-      made_for_kids: answer('made_for_kids'),
-      contains_synthetic_media: answer('contains_synthetic_media'),
-    })
+      ...(!daily && { made_for_kids: answer('made_for_kids'), contains_synthetic_media: answer('contains_synthetic_media') }),
+    }, { onSuccess: () => onDirty?.(false) })
   }
 
-  return <form className="stack panel-body" onSubmit={submit}>
+  return <form className="stack panel-body" onSubmit={submit} onChange={() => onDirty?.(true)}>
+    <fieldset className="stack" disabled={save.isPending || disableSave}>
     <label>Title<input name="title" maxLength={100} required defaultValue={metadata.title} /></label>
     <label>Description<textarea name="description" maxLength={5000} required rows={5} defaultValue={metadata.description} /></label>
     <label>Hashtags<input name="hashtags" defaultValue={metadata.hashtags.join(', ')} placeholder="Separate tags with commas" /></label>
     <label>YouTube category ID<input name="category_id" defaultValue={metadata.category_id} required pattern="[1-9][0-9]{0,2}" inputMode="numeric" /></label>
-    <div className="form-grid">
+    {!daily && <div className="form-grid">
       {([
         ['made_for_kids', 'Made for kids'],
         ['contains_synthetic_media', 'Contains synthetic media'],
@@ -38,10 +40,11 @@ export function MetadataForm({ id, publication }: { id: string; publication: Pub
         <select name={name} defaultValue={metadata[name] == null ? '' : metadata[name] ? 'yes' : 'no'}>
           <option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No</option>
         </select></label>)}
-    </div>
+    </div>}
     <div className="notice"><ShieldCheck size={17} /><span>Visibility · {human(metadata.visibility)}{metadata.publish_at ? ' · Scheduled ' + date(metadata.publish_at) : ''}</span></div>
     <Feedback error={save.error} success={save.isSuccess ? 'Metadata saved.' : undefined} />
     <button className="button" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save metadata'}</button>
+    </fieldset>
   </form>
 }
 
@@ -152,14 +155,130 @@ function DraftReview({ id, draft, poster }: { id: string; draft: Publication; po
   </div>
 }
 
+type DailyPackage = {
+  revision: number; approval_sha256: string; channel_id: string; day: string; status: string
+  reviewable: boolean; editable: boolean; can_regenerate: boolean; replacement_id: string | null
+  error: { message: string } | null; youtube_url: string | null; verification: string | null
+  sources: { title: string; url: string }[]
+  factual: { passed: boolean; score: number; issues: string[] } | null
+  quality: { passed: boolean; duration_seconds: number } | null
+  safety: { passed: boolean; checks: Record<string, boolean>; issues: string[] } | null
+  usage: { model_requests: number; model_tokens: number; cloudflare_neurons: number | null; estimated_paid_cost_inr: number }
+  youtube_metadata: { snippet: { description: string; title: string; tags: string[]; categoryId: string } }
+}
+
+function DailyReview({ id, draft, poster }: { id: string; draft: Publication; poster: string | null }) {
+  const endpoint = '/dashboard/approvals/' + id + '/daily'
+  const detail = useData<DailyPackage>(endpoint, 5_000)
+  const [ready, setReady] = useState(false)
+  const [previewError, setPreviewError] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [certify, setCertify] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const action = useAction(({ name, body }: { name: string; body: object }) =>
+    api(endpoint + '/' + name, { method: 'POST', body }))
+  return <Data query={detail}>{(review) => {
+    const metadata = draft.metadata
+    const current = draft.revision === review.revision
+    return <div className="overview-grid">
+      <div className="stack">
+        <Panel title={'Revision ' + draft.revision} action={<Pill value={review.status} />}>
+          <div className="panel-body stack">
+            {review.status === 'superseded' ? <div className="notice">
+              {review.replacement_id ? <Link to={'/approvals/' + review.replacement_id}>Review the regenerated Short</Link>
+                : 'Visual regeneration requested. Check Automation for progress.'}
+            </div> : <VideoPreview url={'/api/v1/dashboard/approvals/' + id + '/preview/' + draft.revision} poster={poster}
+              onReady={() => { setReady(true); setPreviewError(false) }}
+              onUnavailable={() => { setReady(false); setPreviewError(true) }} />}
+            {previewError && <div className="notice error" role="alert">The preview could not be loaded. Refresh and try again.</div>}
+            {review.youtube_url && <LinkOut url={review.youtube_url}>{review.status === 'published' ? 'Watch published Short' : 'Open YouTube receipt'}</LinkOut>}
+            {review.verification?.endsWith('_readback_missing') && <div className="notice">
+              Public visibility, processing and text metadata verified. YouTube omitted the
+              {review.verification.includes('audience') ? ' audience' : ''}
+              {review.verification.includes('audience') && review.verification.includes('synthetic') ? ' and' : ''}
+              {review.verification.includes('synthetic') ? ' synthetic media' : ''} disclosure readback. Check the disclosure in YouTube Studio.
+            </div>}
+            {review.error && <div className="notice error">{review.error.message}</div>}
+            {current && review.reviewable && <fieldset className="stack" disabled={action.isPending}>
+              <legend>Confirm public upload</legend>
+              <label className="inline-check"><input type="checkbox" checked={confirm}
+                onChange={(event) => setConfirm(event.target.checked)} />I approve this exact video and metadata for public upload to EpochByte.</label>
+              <label className="inline-check"><input type="checkbox" checked={certify}
+                onChange={(event) => setCertify(event.target.checked)} />
+                <span>I certify that this video follows the <LinkOut url="https://www.youtube.com/howyoutubeworks/policies/community-guidelines/">YouTube Community Guidelines</LinkOut>.</span>
+              </label>
+              {dirty && <p className="muted">Save and review your metadata edits before approving.</p>}
+              <div className="action-row">
+                <button className="button primary" disabled={!ready || !confirm || !certify || dirty}
+                  onClick={() => action.mutate({ name: 'approve', body: {
+                    approval_sha256: review.approval_sha256, confirm_public: true, certify_community_guidelines: true,
+                  } })}>Approve &amp; Publish</button>
+                {review.can_regenerate && <button className="button" onClick={() =>
+                  action.mutate({ name: 'regenerate', body: { revision: draft.revision } })}>Request Regeneration</button>}
+                <button className="button" onClick={() =>
+                  action.mutate({ name: 'reject', body: { revision: draft.revision } })}>Reject Video</button>
+              </div>
+              {review.can_regenerate && <p className="muted">Regeneration replaces the visuals once and reuses the verified script and narration.</p>}
+            </fieldset>}
+            <Feedback error={action.error} />
+          </div>
+        </Panel>
+        <Panel title="Research and validation"><div className="panel-body stack">
+          <div><strong>Factual verification</strong> · {review.factual ? (review.factual.passed ? 'Passed' : 'Failed') : 'Unavailable'}
+            {review.factual?.issues.map((issue) => <p key={issue}>{issue}</p>)}</div>
+          <div><strong>Video quality</strong> · {review.quality ? (review.quality.passed ? 'Passed' : 'Failed') : 'Unavailable'}</div>
+          {review.safety && <details><summary>Publishing safety · {review.safety.passed ? 'Passed' : 'Failed'}</summary>
+            <ul>{Object.entries(review.safety.checks).map(([check, passed]) =>
+              <li key={check}>{human(check)} · {passed ? 'Passed' : 'Failed'}</li>)}</ul>
+            {review.safety.issues.map((issue) => <p key={issue}>{issue}</p>)}
+          </details>}
+          <ul>{review.sources.map((source, index) => <li key={index}><LinkOut url={source.url}>{source.title}</LinkOut></li>)}</ul>
+        </div></Panel>
+      </div>
+      <div className="stack">
+        <Panel title="Publishing details"><dl className="rows">
+          <div><dt>Channel</dt><dd>EpochByte · {review.channel_id}</dd></div>
+          <div><dt>Visibility</dt><dd>Public</dd></div>
+          <div><dt>Duration</dt><dd>{review.quality ? review.quality.duration_seconds.toFixed(1) + ' seconds' : '—'}</dd></div>
+          <div><dt>Made for kids</dt><dd>{metadata.made_for_kids ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Synthetic media</dt><dd>{metadata.contains_synthetic_media ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Approval window</dt><dd>{review.day} until midnight IST</dd></div>
+          <div><dt>API usage</dt><dd>{review.usage.model_requests} model requests · {review.usage.model_tokens} reported tokens
+            {review.usage.cloudflare_neurons !== null && <><br />{review.usage.cloudflare_neurons.toFixed(1)} Cloudflare Neurons</>}
+            <br />One YouTube upload plus verification calls</dd></div>
+          <div><dt>Estimated paid API cost</dt><dd>₹{review.usage.estimated_paid_cost_inr}</dd></div>
+        </dl></Panel>
+        {current && review.editable && <Panel title="Edit metadata"><MetadataForm id={id} publication={draft} daily
+          disableSave={action.isPending} onDirty={(value) => { setDirty(value); setConfirm(false); setCertify(false) }} /></Panel>}
+        <Panel title="Exact YouTube metadata"><div className="panel-body stack">
+          <strong>{review.youtube_metadata.snippet.title}</strong>
+          <p className="pre-line">{review.youtube_metadata.snippet.description}</p>
+          <p>{metadata.hashtags.map((tag) => '#' + tag).join(' ')}</p>
+          <details><summary>Category and upload tags</summary>
+            <p>Category {review.youtube_metadata.snippet.categoryId}</p>
+            <p>{review.youtube_metadata.snippet.tags.join(', ')}</p>
+            <p>Paid promotion disclosure · No</p>
+          </details>
+        </div></Panel>
+      </div>
+    </div>
+  }}</Data>
+}
+
 function DraftDetail({ id }: { id: string }) {
   const video = useData<{ id: string; title: string | null; publication: Publication | null }>('/videos/' + id, 5_000)
-  const media = useData<Video>('/dashboard/media/' + id)
+  const media = useData<Video & { daily_public?: boolean }>('/dashboard/media/' + id)
   const prepare = useAction(() => api('/videos/' + id + '/metadata', { method: 'POST' }))
   return <Data query={video}>{(record) => <>
     <Link className="back-link" to="/approvals">All drafts</Link>
     <div className="record-heading"><h2>{record.publication?.metadata.title ?? record.title ?? 'Untitled Short'}</h2></div>
-    {record.publication ? <DraftReview key={record.publication.revision} id={id} draft={record.publication} poster={media.data?.thumbnail_url ?? null} />
+    {record.publication ? (record.publication.metadata.visibility === 'public' && !media.isSuccess
+      ? <Panel title="Publishing draft"><div className="panel-body">
+          {media.isError ? <Feedback error={media.error} /> : <p>Loading the review package…</p>}
+        </div></Panel>
+      : media.data?.daily_public
+      ? <DailyReview key={record.publication.revision} id={id} draft={record.publication} poster={media.data.thumbnail_url} />
+      : <DraftReview key={record.publication.revision} id={id} draft={record.publication} poster={media.data?.thumbnail_url ?? null} />)
       : <Panel title="Publishing draft"><div className="panel-body stack">
         <p>Prepare metadata and bind the finished video to a review revision.</p>
         <Feedback error={prepare.error} />

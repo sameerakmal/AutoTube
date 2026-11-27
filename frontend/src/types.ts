@@ -54,6 +54,8 @@ export type Settings = {
     reauthorization_required: boolean
     uploads_enabled: boolean
     nonprivate_enabled: boolean
+    direct_upload_scopes?: boolean
+    analytics_scope?: boolean
   }
   quota: { day: string; used: number; limit: number | null; neurons: number | null; neuron_limit: number }
   channel: { name: string; timezone: string; daily_video_count: number; daily_budget_inr: number;
